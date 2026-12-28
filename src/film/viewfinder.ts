@@ -75,12 +75,13 @@ export function createViewfinder() {
           root.classList.toggle('on', recOn);
           lastRec = recOn;
         }
+        const isMob = document.body.classList.contains('is-mobile');
         if (s.mode === 'photo') {
           rec.textContent = 'FOTO';
-          code.textContent = 'SCATTO [SX]';
+          code.textContent = isMob ? 'TOCCA SCATTO' : 'SCATTO [SX]';
         } else {
           rec.textContent = recOn ? 'REC' : 'VIDEO';
-          code.textContent = recOn ? 'STOP [SX]' : 'AVVIA [SX]';
+          code.textContent = isMob ? (recOn ? 'IN REGISTRAZIONE' : 'PREMI REC') : recOn ? 'STOP [SX]' : 'AVVIA [SX]';
         }
       }
 

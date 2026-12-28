@@ -4,6 +4,7 @@ import { createSound, getAudioOutputRms, preloadStormAudio, resumeAudio } from '
 import { createHud, type TornadoAlertData } from './ui/hud';
 import { createLoader } from './ui/loader';
 import { createMenu } from './ui/menu';
+import { createTouchControls } from './ui/touch';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { getAssetLoadProgress, setAssetAnisotropy, setAssetTextureBudget } from './graphics/AssetManager';
@@ -102,12 +103,16 @@ async function start(): Promise<void> {
   loader.tick(0.05);
   await yieldFrame();
 
-  // Phase 3: Build core world, weather, vehicle, procedural landmarks & post-processing
+  // Phase 3: Build core world, weather, vehicle, procedural landmarks & post-processing (yielding frames so loader stays smooth)
   const roads = createRoads(seed);
   const weather = createWeather();
   const wind = new WindSystem();
   const lighting = new LightingSystem(renderer, scene);
   const tornado = createTornado(scene, weather.env, wind);
+  loader.setTarget(34, 'Preparazione vegetazione e terreno…');
+  loader.tick(0.05);
+  await yieldFrame();
+
   const wheat = createWheat(scene, seed, weather.env, tornado.shared, wind);
   const world = createWorld(scene, seed, {
     ...weather.env,
@@ -116,13 +121,23 @@ async function start(): Promise<void> {
   });
   const sky = createSky(renderer, weather);
   scene.background = sky.texture;
+  loader.setTarget(40, 'Configurazione meteo e ambiente…');
+  loader.tick(0.05);
+  await yieldFrame();
 
   const rainSystem = new RainSystem(scene, weather, wind);
   const lightning = new LightningSystem(scene);
   const particles = new ParticleSystem(scene, weather);
   const props = new EnvironmentProps(scene, seed, roads, weather, wind);
+  loader.setTarget(44, 'Pipeline grafica e post-processing…');
+  loader.tick(0.05);
+  await yieldFrame();
+
   postProcess = new PostProcessingPipeline(renderer, scene, camera);
   resize();
+  loader.setTarget(48, 'Assemblaggio veicolo…');
+  loader.tick(0.05);
+  await yieldFrame();
 
   const toast = document.getElementById('toast')!;
   let timer = 0;
@@ -135,6 +150,9 @@ async function start(): Promise<void> {
 
   const physics = createPhysics(roads, world.origin, weather.env.wet, tornado.sampleVortex);
   const truck = createTruck(scene);
+  loader.setTarget(54, 'Preparazione strumenti e fotocamera…');
+  loader.tick(0.05);
+  await yieldFrame();
   const film = createCamcorder(renderer, weather, tornado, say);
   const glass = createGlass(weather);
 
@@ -254,12 +272,65 @@ async function start(): Promise<void> {
   let warning = 0;
   let bearing = 0;
 
-  // Keep menu hidden behind the loading screen until the world & assets finish loading
-  const menu = createMenu(
-    () => {
+  const touch = createTouchControls({
+    onPause: () => pause(),
+    onCycleView: () => {
+      if (!film.up) rig.cycleView();
+    },
+    onToggleLights: () => {
+      const on = truck.toggleHeadlights();
+      say(on ? 'Fari accesi' : 'Fari spenti');
+      return on;
+    },
+    onResetTruck: () => {
+      fwdTmp.set(0, 0, 1).applyQuaternion(physics.rotation);
+      physics.place(physics.position.x, physics.position.z, Math.atan2(fwdTmp.x, fwdTmp.z));
+    },
+    onTogglePhoto: () => {
+      film.openPhoto(camera);
+      rig.suspend(film.up);
+    },
+    onToggleVideo: () => {
+      film.openVideo(camera);
+      rig.suspend(film.up);
+    },
+    onCapture: () => {
+      if (film.mode === 'photo') film.takePhoto();
+      else film.record();
+    },
+    onZoomStep: (dir) => film.zoomStep(dir),
+    onNextMount: () => {
+      if (film.up) film.nextMount(truck.root);
+    },
+    onWipeLens: () => film.wipe(),
+    onUserInteract: () => {
       sound ??= createSound();
       resumeAudio();
-      Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => {});
+    },
+  });
+  const touchSyncBuf = {
+    visible: false,
+    finderOpen: false,
+    finderMode: 'photo' as 'photo' | 'video',
+    recording: false,
+    lightsOn: false,
+  };
+  const touchMoveBuf = { throttle: 0, steer: 0 };
+
+  // Keep menu hidden behind the loading screen until the world & assets finish loading
+  let suppressPointerLockPauseUntil = 0;
+  const menu = createMenu(
+    (fromEscape = false) => {
+      sound ??= createSound();
+      resumeAudio();
+      if (fromEscape) {
+        // Never call requestPointerLock() inside an Escape keydown (Chrome aborts lock on Esc & bounces back to pause!)
+        suppressPointerLockPauseUntil = performance.now() + 600;
+        return;
+      }
+      if (!touch.enabled && typeof renderer.domElement.requestPointerLock === 'function') {
+        Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => {});
+      }
     },
     () => film.gallery.toggle(),
     (q, auto) => {
@@ -279,13 +350,33 @@ async function start(): Promise<void> {
     }
   };
   document.addEventListener('pointerlockchange', () => {
-    if (!document.pointerLockElement) pause();
+    if (!document.pointerLockElement && performance.now() >= suppressPointerLockPauseUntil) {
+      pause();
+    }
   });
 
   addEventListener('keydown', (e) => {
     if (loader.active) return;
     const code = e.code;
     const tabCode = bound('Tab');
+    if (code === 'Escape') {
+      const lb = document.getElementById('lightbox');
+      if (lb) {
+        e.preventDefault();
+        lb.remove();
+        return;
+      }
+      if (film.gallery.open) {
+        e.preventDefault();
+        film.gallery.toggle();
+        return;
+      }
+      if (menu.visible) {
+        e.preventDefault();
+        if (!e.repeat) menu.handleEscape();
+        return;
+      }
+    }
     if (menu.visible) {
       if ((code === tabCode || code === 'Tab') && film.gallery.open) {
         e.preventDefault();
@@ -293,7 +384,11 @@ async function start(): Promise<void> {
       }
       return;
     }
-    if (code === bound('KeyP') || code === 'Escape') return pause();
+    if (code === bound('KeyP') || code === 'Escape') {
+      e.preventDefault();
+      if (!e.repeat) pause();
+      return;
+    }
     if (code === tabCode) {
       e.preventDefault();
       if (!e.repeat) {
@@ -391,12 +486,46 @@ async function start(): Promise<void> {
   let lastTrailZ = Number.NaN;
   const local = new THREE.Vector3();
 
-  // Kick off initial terrain & props streaming immediately before first animation tick
-  world.update(x0, 0, 8);
+  // Kick off initial terrain & props streaming gently across yielded frames so the loader stays buttery-smooth
+  world.update(x0, 0, 2);
+  await yieldFrame();
   props.update(0, x0, 0, world.origin);
   physics.syncPropColliders(props.colliders, props.collidersVersion);
+  await yieldFrame();
+
+  // Smart 75 FPS cap:
+  // - On <= 78 Hz monitors (including 60Hz & 75Hz), run 100% natively at hardware VSync with ZERO skipped frames!
+  // - Only engage phase-accumulating 75 FPS throttling on high-refresh monitors (> 78 Hz, e.g. 90/120/144/165Hz).
+  const MAX_FPS = 75;
+  const MIN_FRAME_MS = 1000 / MAX_FPS;
+  let nextRenderMs = 0;
+  let lastRafNow = 0;
+  let rafEmaMs = 13.33;
+  let rafSamples = 0;
 
   renderer.setAnimationLoop((now) => {
+    if (lastRafNow > 0) {
+      const rawGap = now - lastRafNow;
+      if (rawGap > 2.5 && rawGap < 40) {
+        rafEmaMs = rafSamples < 6 ? rawGap : rafEmaMs + (rawGap - rafEmaMs) * 0.08;
+        rafSamples++;
+      }
+    }
+    lastRafNow = now;
+
+    const nativeHz = rafEmaMs > 0.5 ? 1000 / rafEmaMs : 75;
+    if (rafSamples >= 8 && nativeHz > MAX_FPS + 3) {
+      if (nextRenderMs === 0) {
+        nextRenderMs = now + MIN_FRAME_MS;
+      } else {
+        if (now + 0.6 < nextRenderMs) return;
+        nextRenderMs += MIN_FRAME_MS;
+        if (nextRenderMs < now - MIN_FRAME_MS) nextRenderMs = now;
+      }
+    } else {
+      nextRenderMs = 0;
+    }
+
     const real = Math.min(Math.max((now - last) / 1000, 0), 0.05);
     last = now;
     pollGamepad(real);
@@ -410,11 +539,19 @@ async function start(): Promise<void> {
     const keyW = bound('KeyW');
     inputBuf.throttle = uiBlocksInput
       ? 0
-      : THREE.MathUtils.clamp(down(keyW, 'ArrowUp') - down(bound('KeyS'), 'ArrowDown') + pad.throttle, -1, 1);
+      : THREE.MathUtils.clamp(down(keyW, 'ArrowUp') - down(bound('KeyS'), 'ArrowDown') + pad.throttle + touch.throttle, -1, 1);
     inputBuf.steer = uiBlocksInput
       ? 0
-      : THREE.MathUtils.clamp(down(bound('KeyA'), 'ArrowLeft') - down(bound('KeyD'), 'ArrowRight') + pad.steer, -1, 1);
-    inputBuf.handbrake = uiBlocksInput || keys.has(bound('Space'));
+      : THREE.MathUtils.clamp(down(bound('KeyA'), 'ArrowLeft') - down(bound('KeyD'), 'ArrowRight') + pad.steer + touch.steer, -1, 1);
+    inputBuf.handbrake = uiBlocksInput || keys.has(bound('Space')) || touch.handbrake;
+
+    // Right virtual joystick smoothly rotates chase/cab camera or camcorder viewfinder
+    if (!uiSuspended && (touch.lookX !== 0 || touch.lookY !== 0)) {
+      const lookDx = touch.lookX * real * 780;
+      const lookDy = touch.lookY * real * 580;
+      if (film.up) film.look(lookDx, lookDy);
+      else rig.look(lookDx, lookDy);
+    }
 
     physics.update(dt, inputBuf);
     local.copy(physics.position);
@@ -472,10 +609,12 @@ async function start(): Promise<void> {
     motionCtx.tornadoProximity = tornadoProx;
 
     rig.update(truck.root, dt, groundAt, motionCtx);
-    film.update(camera, truck.root, keys, dt, groundAt);
+    touchMoveBuf.throttle = uiSuspended ? 0 : touch.throttle;
+    touchMoveBuf.steer = uiSuspended ? 0 : touch.steer;
+    film.update(camera, truck.root, keys, dt, groundAt, touchMoveBuf);
 
-    // Stream terrain chunks (accelerated up to 8 chunks/frame behind loading screen!), props & Rapier3D colliders
-    world.update(wx, wz, loader.active ? 8 : 1);
+    // Stream terrain chunks gently (2/frame during loading so compositor wind stays fluid!), props & Rapier3D colliders
+    world.update(wx, wz, loader.active ? 2 : 1);
     props.update(dt, wx, wz, world.origin);
     physics.syncPropColliders(props.colliders, props.collidersVersion);
 
@@ -501,12 +640,19 @@ async function start(): Promise<void> {
     rainSystem.setHeadlights(hl.headlightPos, hl.headlightDir, hl.headlightPower);
     wheat.update(camera, world.origin);
 
+    // Check loader readiness before heavy WebGL rendering so GPU compositor keeps loading animations 100% fluid!
+    const loadAssets = loader.active ? getAssetLoadProgress() : null;
+    const loadTerrain = loader.active ? world.getLoadProgress() : null;
+    const loadWorldReady = Boolean(loader.active && loadAssets!.ratio >= 0.99 && loadTerrain!.coreReady && wheat.ready);
+
     // Atmospheric weather effects, lightning, particles & dynamic lighting/IBL/shadows
-    lightning.update(dt, camera, sky.cell, weather);
-    rainSystem.update(weather, dt);
-    particles.update(dt, physics.position, physics.state.speed, physics.state.surface, hl, weather, wind, groundAt);
-    lighting.update(dt, weather, physics.position);
-    sky.render(camera, world.origin, dt);
+    if (!loader.active || loadWorldReady) {
+      lightning.update(dt, camera, sky.cell, weather);
+      rainSystem.update(weather, dt);
+      particles.update(dt, physics.position, physics.state.speed, physics.state.surface, hl, weather, wind, groundAt);
+      lighting.update(dt, weather, physics.position);
+      sky.render(camera, world.origin, dt);
+    }
 
     // Compass, radar blips, spatial sound & HUD
     const facing = camera.getWorldDirection(point);
@@ -575,22 +721,29 @@ async function start(): Promise<void> {
       alertBuf,
       sound?.engineTelemetry ?? null,
     );
+    touchSyncBuf.visible = !uiSuspended;
+    touchSyncBuf.finderOpen = film.up;
+    touchSyncBuf.finderMode = film.mode;
+    touchSyncBuf.recording = film.recording;
+    touchSyncBuf.lightsOn = hl.headlightPower > 0.2;
+    touch.sync(touchSyncBuf);
 
-    // Main HDR render + Post-Processing + Windshield Glass (synced with real 3D wipers!) + Camcorder Viewfinder
-    postProcess!.render(weather);
-    glass.render(renderer, film.up ? film.view : rig.view, camera.aspect, truck.telemetry);
-    film.render();
+    // Main HDR render + Post-Processing + Windshield Glass + Camcorder Viewfinder
+    if (!loader.active || loadWorldReady) {
+      postProcess!.render(weather);
+      glass.render(renderer, film.up ? film.view : rig.view, camera.aspect, truck.telemetry);
+      film.render();
+    }
 
     // Track real world, asset, vegetation & shader warm-up readiness behind the minimal loading screen
     if (loader.active) {
-      const assets = getAssetLoadProgress();
-      const terrain = world.getLoadProgress();
+      const assets = loadAssets!;
+      const terrain = loadTerrain!;
       const vegRatio = wheat.ready ? 1 : 0;
-      const worldReady = assets.ratio >= 0.99 && terrain.coreReady && wheat.ready;
-      if (worldReady) warmupFrames++;
+      if (loadWorldReady) warmupFrames++;
       const warmRatio = Math.min(1, warmupFrames / 3);
 
-      const pct = 30 + assets.ratio * 25 + terrain.ratio * 32 + vegRatio * 8 + warmRatio * 5;
+      const pct = 54 + assets.ratio * 16 + terrain.ratio * 18 + vegRatio * 6 + warmRatio * 6;
       const phaseMsg =
         assets.ratio < 0.99
           ? 'Caricamento texture e modelli…'
@@ -602,7 +755,7 @@ async function start(): Promise<void> {
       loader.setTarget(pct, phaseMsg);
 
       const timedOut = now - loadStartMs > 10000;
-      if ((worldReady && warmupFrames >= 3) || timedOut) {
+      if ((loadWorldReady && warmupFrames >= 3) || timedOut) {
         loader.finish();
       }
       loader.tick(real);
@@ -619,8 +772,9 @@ async function start(): Promise<void> {
       if (now - since > 500) {
         const prof = qualityManager.profile;
         const fps = Math.round((frames * 1000) / (now - since));
+        const hz = Math.round(nativeHz);
         dbg.textContent =
-          `FPS ${fps} (${qualityManager.frameTimeMs.toFixed(1)} ms)\n` +
+          `FPS ${fps} / ${hz}Hz (${qualityManager.frameTimeMs.toFixed(1)} ms)\n` +
           `Draw call ${postProcess!.sceneCalls} | Tris ${Math.round(postProcess!.sceneTriangles / 1000)}k\n` +
           `Qualità ${prof.name}${qualityManager.auto ? ' (Auto)' : ''}\n` +
           `Particelle ${particles.count}\n` +

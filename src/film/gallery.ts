@@ -49,8 +49,9 @@ export function createGallery() {
     const clips = await all();
     urls.forEach(URL.revokeObjectURL);
     urls = [];
-    root.innerHTML = '<button class="back">‹</button><h1>Galleria</h1><main></main>';
-    root.querySelector('button')!.onclick = toggle;
+    root.innerHTML =
+      '<div class="screen-head"><button type="button" class="back" aria-label="Indietro" title="Indietro (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H6M12 6l-6 6 6 6"/></svg></button><h1>Galleria</h1></div><main></main>';
+    root.querySelector<HTMLButtonElement>('.back')!.onclick = toggle;
     for (const c of clips) {
       const url = URL.createObjectURL(c.blob);
       urls.push(url);

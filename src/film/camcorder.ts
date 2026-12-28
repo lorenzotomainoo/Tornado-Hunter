@@ -235,13 +235,25 @@ export function createCamcorder(
     if (mount === 2) walker.set(2.2, 0, 0).applyQuaternion(truck.quaternion).add(truck.position);
   }
 
+  function look(dx: number, dy: number): void {
+    if (!up) return;
+    const sens = (0.0025 * settings.sensitivity) / zoom;
+    yaw -= dx * sens;
+    pitch = clamp(pitch - dy * sens, -1.2, 1.2);
+  }
+
+  function zoomStep(dir: number): void {
+    if (!up) return;
+    zoom = clamp(zoom * (dir < 0 ? 1.15 : 1 / 1.15), 1, 10);
+    // Tiny, super-fast autofocus lock nudge when zooming (~120ms lock)
+    focus = Math.max(focus, 0.25);
+  }
+
   addEventListener(
     'mousemove',
     (e) => {
       if (!up || (e.isTrusted && !document.pointerLockElement)) return;
-      const sens = (0.0025 * settings.sensitivity) / zoom;
-      yaw -= e.movementX * sens;
-      pitch = clamp(pitch - e.movementY * sens, -1.2, 1.2);
+      look(e.movementX, e.movementY);
     },
     { passive: true },
   );
@@ -249,9 +261,7 @@ export function createCamcorder(
     'wheel',
     (e) => {
       if (!up || (e.isTrusted && !document.pointerLockElement)) return;
-      zoom = clamp(zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15), 1, 10);
-      // Tiny, super-fast autofocus lock nudge when zooming (~120ms lock)
-      focus = Math.max(focus, 0.25);
+      zoomStep(e.deltaY);
     },
     { passive: true },
   );
@@ -314,6 +324,7 @@ export function createCamcorder(
     keys: Set<string>,
     dt: number,
     groundAt: (x: number, z: number) => number,
+    touchMove?: { throttle: number; steer: number },
   ): void {
     time += dt;
     dirt = clamp(dirt + (weather.rain * dt) / 140, 0, 0.6);
@@ -333,8 +344,20 @@ export function createCamcorder(
     euler.set(pitch + Math.sin(time * 8.1) * shake, yaw + Math.sin(time * 5.3) * shake, 0);
     target.setFromEuler(euler);
     if (mount === 2) {
-      const fwd = (keys.has(bound('KeyW')) || keys.has('ArrowUp') ? 1 : 0) - (keys.has(bound('KeyS')) || keys.has('ArrowDown') ? 1 : 0);
-      const strafe = (keys.has(bound('KeyD')) || keys.has('ArrowRight') ? 1 : 0) - (keys.has(bound('KeyA')) || keys.has('ArrowLeft') ? 1 : 0);
+      const fwd = clamp(
+        (keys.has(bound('KeyW')) || keys.has('ArrowUp') ? 1 : 0) -
+          (keys.has(bound('KeyS')) || keys.has('ArrowDown') ? 1 : 0) +
+          (touchMove?.throttle ?? 0),
+        -1,
+        1,
+      );
+      const strafe = clamp(
+        (keys.has(bound('KeyD')) || keys.has('ArrowRight') ? 1 : 0) -
+          (keys.has(bound('KeyA')) || keys.has('ArrowLeft') ? 1 : 0) -
+          (touchMove?.steer ?? 0),
+        -1,
+        1,
+      );
       if (fwd !== 0 || strafe !== 0) {
         const step = fwd * 3 * dt;
         const side = strafe * 3 * dt;
@@ -445,6 +468,8 @@ export function createCamcorder(
   return {
     update,
     render,
+    look,
+    zoomStep,
     openPhoto: (camera: THREE.PerspectiveCamera) => openWithMode(camera, 'photo'),
     openVideo: (camera: THREE.PerspectiveCamera) => openWithMode(camera, 'video'),
     takePhoto,

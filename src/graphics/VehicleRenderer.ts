@@ -215,17 +215,14 @@ export function createTruck(scene: THREE.Scene) {
   const satinMicroTex = createSatinMicroTexture();
   const tireSidewallTex = createTireSidewallTexture();
 
-  const matteBaseColor = new THREE.Color(0x16171a);
+  const matteBaseColor = new THREE.Color(0x8e0f14); // metallic red paint: change here
   const matteBlackPaint = new THREE.MeshPhysicalMaterial({
     color: matteBaseColor.clone(),
-    metalness: 0.28,
-    roughness: 0.62,
-    clearcoat: 0.15,
-    clearcoatRoughness: 0.65,
-    bumpMap: satinMicroTex,
-    bumpScale: 0.0018,
-    roughnessMap: satinMicroTex,
-    envMapIntensity: 1.45,
+    metalness: 0.55,
+    roughness: 0.32,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.4,
   });
 
   const trimBaseColor = new THREE.Color(0x1e2024);
@@ -418,6 +415,21 @@ export function createTruck(scene: THREE.Scene) {
     entry.geos.push(bakePart(geo, x, y + BODY_Y_OFFSET, z, rx, ry, rz, disposeSrc));
   };
 
+  // Smooth bevelled solid from a side profile of [z, y] points, centred on X
+  const profileSolid = (pts: [number, number][], width: number, bevel: number) => {
+    const shape = new THREE.Shape(pts.map(([z, y]) => new THREE.Vector2(z, y)));
+    const g = new THREE.ExtrudeGeometry(shape, {
+      depth: width - bevel * 2,
+      bevelEnabled: true,
+      bevelSize: bevel,
+      bevelThickness: bevel,
+      bevelSegments: 3,
+    });
+    g.rotateY(-Math.PI / 2);
+    g.translate(width / 2 - bevel, 0, 0);
+    return g;
+  };
+
   // =================================================================
   // A. TELAIO SOTTOSTANTE, ASSALI E SOSPENSIONI
   // =================================================================
@@ -491,7 +503,8 @@ export function createTruck(scene: THREE.Scene) {
   // C. MUSO, COFANO SCOLPITO CON POWER-DOME, GRIGLIA E FARI LED
   // =================================================================
   addBody(new RoundedBoxGeometry(1.62, 0.58, 1.56, 2, 0.08), matteBlackPaint, 0, 0.98, 1.78);
-  addBody(new RoundedBoxGeometry(1.94, 0.18, 1.58, 3, 0.07), matteBlackPaint, 0, 1.31, 1.78, 0.032);
+  // Sculpted hood with a rounded leading edge
+  addBody(profileSolid([[0.98, 1.25], [2.56, 1.21], [2.58, 1.27], [2.42, 1.34], [1.65, 1.39], [0.98, 1.4]], 1.92, 0.05), matteBlackPaint, 0, 0, 0);
   addBody(new RoundedBoxGeometry(0.98, 0.11, 1.36, 2, 0.048), matteBlackPaint, 0, 1.40, 1.74, 0.036);
   addBody(new RoundedBoxGeometry(0.72, 0.06, 0.46, 1, 0.02), satinCharcoalTrim, 0, 1.445, 1.66, 0.04);
   for (let i = -2; i <= 2; i++) {
@@ -501,12 +514,13 @@ export function createTruck(scene: THREE.Scene) {
   // Griglia anteriore aggressiva multistrato
   addBody(new RoundedBoxGeometry(1.48, 0.58, 0.18, 2, 0.045), glossPianoBlack, 0, 1.04, 2.55);
   addBody(new RoundedBoxGeometry(1.32, 0.46, 0.16, 1, 0.03), darkShutlineMat, 0, 1.04, 2.57);
-  for (let y = 0.87; y <= 1.21; y += 0.113) {
-    addBody(new THREE.BoxGeometry(1.30, 0.045, 0.08), glossPianoBlack, 0, y, 2.64);
+  // Honeycomb mesh grille with a brushed centre bar
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 8 - (row % 2); col++) {
+      addBody(new THREE.TorusGeometry(0.084, 0.017, 4, 6), glossPianoBlack, -0.54 + col * 0.155 + (row % 2) * 0.077, 0.9 + row * 0.14, 2.645);
+    }
   }
-  for (let x = -0.50; x <= 0.50; x += 0.25) {
-    addBody(new THREE.BoxGeometry(0.04, 0.44, 0.06), satinCharcoalTrim, x, 1.04, 2.63);
-  }
+  addBody(new RoundedBoxGeometry(1.38, 0.07, 0.06, 2, 0.025), brushedGunmetal, 0, 1.04, 2.68);
   for (const x of [-0.18, 0, 0.18]) {
     addBody(new THREE.BoxGeometry(0.065, 0.022, 0.03), amberLedMat, x, 1.255, 2.65, 0, 0, 0, false);
   }
@@ -546,10 +560,7 @@ export function createTruck(scene: THREE.Scene) {
   }
 
   // Tetto rastremato + nervature + antenna a pinna di squalo
-  addBody(new RoundedBoxGeometry(1.66, 0.12, 1.56, 3, 0.055), matteBlackPaint, 0, 1.90, -0.06);
-  for (let rx = -0.52; rx <= 0.52; rx += 0.26) {
-    addBody(new THREE.BoxGeometry(0.06, 0.025, 1.38), matteBlackPaint, rx, 1.96, -0.06);
-  }
+  addBody(profileSolid([[0.64, 1.86], [0.48, 1.94], [0.05, 1.975], [-0.74, 1.95], [-0.86, 1.86]], 1.7, 0.045), matteBlackPaint, 0, 0, 0);
   addBody(new RoundedBoxGeometry(0.055, 0.09, 0.18, 1, 0.02), glossPianoBlack, 0, 1.99, -0.58, -0.22);
 
   // Montanti A, B, C e cornici finestrini
@@ -625,11 +636,22 @@ export function createTruck(scene: THREE.Scene) {
     { x: -1.00, z: -1.62, side: -1, front: false },
   ] as const;
   for (const fp of flareCoords) {
-    addBody(new THREE.TorusGeometry(0.565, 0.082, 8, 20, Math.PI), satinCharcoalTrim, fp.x, 0.62, fp.z, 0, Math.PI / 2, 0);
+    // Wide angular off-road arch
+    addBody(
+      profileSolid(
+        [[-0.76, 0], [-0.52, 0.54], [-0.32, 0.67], [0.32, 0.67], [0.52, 0.54], [0.76, 0], [0.59, 0], [0.41, 0.45], [0.25, 0.54], [-0.25, 0.54], [-0.41, 0.45], [-0.59, 0]],
+        0.2,
+        0.025,
+      ),
+      satinCharcoalTrim,
+      fp.x + fp.side * 0.035,
+      0.62,
+      fp.z,
+    );
     addBody(
       new THREE.BoxGeometry(0.035, 0.03, 0.095),
       fp.front ? amberLedMat : rearMarkerRedMat,
-      fp.x + fp.side * 0.075,
+      fp.x + fp.side * 0.14,
       0.62 + 0.44,
       fp.z + (fp.front ? 0.36 : -0.36),
       0,
@@ -1175,7 +1197,7 @@ export function createTruck(scene: THREE.Scene) {
     const tireMesh = new THREE.Mesh(geos.tire, tireRubberMat);
     tireMesh.castShadow = true;
     tireMesh.receiveShadow = true;
-    const rimMesh = new THREE.Mesh(geos.rim, glossPianoBlack);
+    const rimMesh = new THREE.Mesh(geos.rim, brushedGunmetal);
     rimMesh.castShadow = false;
     rimMesh.receiveShadow = true;
     const metalMesh = new THREE.Mesh(geos.metal, brushedGunmetal);
@@ -1333,10 +1355,9 @@ export function createTruck(scene: THREE.Scene) {
 
     // 5. Reazione dinamica della vernice nero opaco a pioggia e fango
     const wet = weather.env.wet.value;
-    matteBlackPaint.clearcoat = THREE.MathUtils.lerp(0.15, 0.82, wet);
-    matteBlackPaint.clearcoatRoughness = THREE.MathUtils.lerp(0.65, 0.12, wet);
-    matteBlackPaint.roughness = THREE.MathUtils.lerp(0.62, 0.28, wet);
-    matteBlackPaint.envMapIntensity = THREE.MathUtils.lerp(1.45, 2.15, wet);
+    matteBlackPaint.clearcoatRoughness = THREE.MathUtils.lerp(0.08, 0.03, wet);
+    matteBlackPaint.roughness = THREE.MathUtils.lerp(0.32, 0.2, wet);
+    matteBlackPaint.envMapIntensity = THREE.MathUtils.lerp(1.4, 1.8, wet);
 
     const wetRain = Math.max(weather.rain, weather.hail);
     if (state.surface !== 'asphalt') {

@@ -39,7 +39,14 @@ export function createRig(camera: THREE.PerspectiveCamera, element: HTMLElement)
   }
 
   element.addEventListener('click', () => {
-    if (!suspended && !document.pointerLockElement) Promise.resolve(element.requestPointerLock()).catch(() => {});
+    if (
+      !suspended &&
+      !document.pointerLockElement &&
+      !document.body.classList.contains('is-mobile') &&
+      typeof element.requestPointerLock === 'function'
+    ) {
+      Promise.resolve(element.requestPointerLock()).catch(() => {});
+    }
   });
   element.addEventListener('mousedown', (e) => {
     if (e.button === 1) {
@@ -47,14 +54,18 @@ export function createRig(camera: THREE.PerspectiveCamera, element: HTMLElement)
       reset();
     }
   });
+  function look(dx: number, dy: number): void {
+    if (suspended) return;
+    const k = (view === 'hand' ? 0.0025 * (fov / 70) : 0.0025) * settings.sensitivity;
+    yaw -= dx * k;
+    pitch = clamp(pitch - dy * k, -1.2, 1.2);
+    if (view !== 'chase') yaw = clamp(yaw, -2.7, 2.7);
+  }
   addEventListener(
     'mousemove',
     (e) => {
       if (suspended || (e.isTrusted && document.pointerLockElement !== element)) return;
-      const k = (view === 'hand' ? 0.0025 * (fov / 70) : 0.0025) * settings.sensitivity;
-      yaw -= e.movementX * k;
-      pitch = clamp(pitch - e.movementY * k, -1.2, 1.2);
-      if (view !== 'chase') yaw = clamp(yaw, -2.7, 2.7);
+      look(e.movementX, e.movementY);
     },
     { passive: true },
   );
@@ -73,7 +84,7 @@ export function createRig(camera: THREE.PerspectiveCamera, element: HTMLElement)
   const smoothPos = new THREE.Vector3();
   const lookTarget = new THREE.Vector3();
   const euler = new THREE.Euler(0, 0, 0, 'YXZ');
-  const look = new THREE.Quaternion();
+  const lookQuat = new THREE.Quaternion();
   const flip = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 
   function shift(dx: number, dz: number): void {
@@ -154,13 +165,14 @@ export function createRig(camera: THREE.PerspectiveCamera, element: HTMLElement)
       yaw + Math.sin(time * 4.1) * handShake + sx * 0.22,
       sx * 0.12,
     );
-    camera.quaternion.copy(truck.quaternion).multiply(flip).multiply(look.setFromEuler(euler));
+    camera.quaternion.copy(truck.quaternion).multiply(flip).multiply(lookQuat.setFromEuler(euler));
   }
 
   return {
     update,
     shift,
     cycleView,
+    look,
     get view() {
       return view;
     },

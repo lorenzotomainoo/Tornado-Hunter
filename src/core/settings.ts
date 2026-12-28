@@ -26,11 +26,25 @@ export const settings = {
 };
 
 export function loadSettings(): void {
+  let hasSavedQuality = false;
   try {
     const raw = localStorage.getItem('steppa');
-    if (raw) Object.assign(settings, JSON.parse(raw));
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      hasSavedQuality = typeof parsed.quality === 'number';
+      Object.assign(settings, parsed);
+    }
   } catch {
     /* defaults */
+  }
+  if (!hasSavedQuality && typeof navigator !== 'undefined') {
+    const isPhone =
+      /Android|webOS|iPhone|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(navigator.userAgent || '') ||
+      (window.matchMedia?.('(pointer: coarse)').matches && Math.min(window.innerWidth, window.innerHeight) <= 1024);
+    if (isPhone) {
+      settings.quality = 0;
+      settings.autoQuality = true;
+    }
   }
   if (typeof settings.volume !== 'number' || !Number.isFinite(settings.volume)) settings.volume = 0.8;
   if (typeof settings.ambientVolume !== 'number' || !Number.isFinite(settings.ambientVolume)) settings.ambientVolume = 0.85;

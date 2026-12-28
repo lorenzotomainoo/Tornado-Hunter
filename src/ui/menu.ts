@@ -64,8 +64,13 @@ const QWERTY_ROWS: KeyDef[][] = [
   ],
 ];
 
+const BACK_ICON_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H6M12 6l-6 6 6 6"/></svg>';
+
+type MenuView = 'home' | 'options' | 'controls';
+
 export function createMenu(
-  play: () => void,
+  play: (fromEscape?: boolean) => void,
   gallery: () => void,
   onQuality: (q: number, auto: boolean) => void,
   startHidden = false,
@@ -73,15 +78,31 @@ export function createMenu(
   const root = document.createElement('nav');
   root.id = 'menu';
   root.hidden = startHidden;
+  root.addEventListener('click', (e) => {
+    // On mobile, tapping the slightly darkened backdrop outside the centered menu column resumes/goes back
+    if (e.target === root && started && document.body.classList.contains('is-mobile')) {
+      goBack();
+    }
+  });
   document.body.appendChild(root);
   let started = false;
   let activeResizeCleanup: (() => void) | null = null;
+  let viewStack: MenuView[] = ['home'];
 
   function clearResize(): void {
     if (activeResizeCleanup) {
       activeResizeCleanup();
       activeResizeCleanup = null;
     }
+  }
+
+  function resumeGame(fromEscape = false): void {
+    clearResize();
+    started = true;
+    root.hidden = true;
+    viewStack = ['home'];
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    play(fromEscape);
   }
 
   function button(text: string, action: () => void, parent: HTMLElement = root): HTMLButtonElement {
@@ -92,35 +113,77 @@ export function createMenu(
     return b;
   }
 
+  function renderView(view: MenuView): void {
+    if (view === 'options') renderOptions();
+    else if (view === 'controls') renderControls();
+    else renderHome();
+  }
+
+  function goBack(fromEscape = false): void {
+    if (viewStack.length > 1) {
+      viewStack.pop();
+      renderView(viewStack[viewStack.length - 1]!);
+    } else {
+      resumeGame(fromEscape);
+    }
+  }
+
+  function navigateTo(view: MenuView): void {
+    if (view === 'home') {
+      viewStack = ['home'];
+    } else if (viewStack[viewStack.length - 1] !== view) {
+      viewStack.push(view);
+    }
+    renderView(view);
+  }
+
   function screen(title: string): HTMLElement {
     clearResize();
-    root.innerHTML = `<h1>${title}</h1><section></section>`;
-    button('‹', home).className = 'back';
+    root.innerHTML = `<div class="screen-head"><button type="button" class="back" aria-label="Indietro" title="Indietro (Esc)">${BACK_ICON_SVG}</button><h1>${title}</h1></div><section></section>`;
+    root.querySelector<HTMLButtonElement>('.back')!.onclick = () => goBack(false);
     return root.querySelector('section')!;
   }
 
-  function home(): void {
+  function renderHome(): void {
     clearResize();
+    viewStack = ['home'];
     root.innerHTML = '<h1>STEPPA</h1>';
-    button(started ? 'Continua' : 'Gioca', () => {
-      started = true;
-      root.hidden = true;
-      play();
-    });
+    button(started ? 'Continua' : 'Gioca', () => resumeGame(false));
     button('Galleria', gallery);
-    button('Comandi', controls);
-    button('Impostazioni', options);
+    button('Comandi', () => navigateTo('controls'));
+    button('Impostazioni', () => navigateTo('options'));
   }
 
   function row(parent: HTMLElement, name: string): HTMLElement {
-    const r = document.createElement('label');
-    r.textContent = name;
+    const r = document.createElement('div');
+    r.className = 'opt-row';
+    const title = document.createElement('span');
+    title.className = 'opt-name';
+    title.textContent = name;
+    r.appendChild(title);
     parent.appendChild(r);
     return r;
   }
 
-  function controls(): void {
+  function renderControls(): void {
     const section = screen('Comandi');
+    if (document.body.classList.contains('is-mobile')) {
+      section.className = 'opt-list touch-help';
+      const items: [string, string][] = [
+        ['Frecce sinistra', 'Accelera, retromarcia e sterza (puoi trascinare in diagonale)'],
+        ['Joystick destra', 'Ruota la telecamera o mira con fotocamera e video'],
+        ['Freno', 'Freno a mano del pickup'],
+        ['☰ In alto a sinistra', 'Apre le opzioni al centro dello schermo'],
+        ['Barra in alto a destra', 'Visuale, fari, foto, video e raddrizza veicolo'],
+      ];
+      for (const [k, desc] of items) {
+        const p = document.createElement('div');
+        p.className = 'th-row';
+        p.innerHTML = `<b>${k}</b><span>${desc}</span>`;
+        section.appendChild(p);
+      }
+      return;
+    }
     section.className = 'kb-wrap';
 
     const board = document.createElement('div');
@@ -172,7 +235,7 @@ export function createMenu(
             settings.keys[action] = e.code;
             saveSettings();
           }
-          controls();
+          renderControls();
         },
         { once: true, capture: true },
       );
@@ -310,26 +373,41 @@ export function createMenu(
     activeResizeCleanup = () => removeEventListener('resize', onResize);
   }
 
-  function options(): void {
+  function renderOptions(): void {
     const list = screen('Impostazioni');
-    const slider = (name: string, key: 'volume' | 'ambientVolume' | 'sensitivity', min: number, max: number) => {
+    list.className = 'opt-list';
+    const slider = (
+      name: string,
+      key: 'volume' | 'ambientVolume' | 'sensitivity',
+      min: number,
+      max: number,
+      fmt: (v: number) => string,
+    ) => {
+      const wrap = document.createElement('span');
+      wrap.className = 'opt-slider';
       const i = Object.assign(document.createElement('input'), {
         type: 'range',
         min: String(min),
         max: String(max),
         step: '0.05',
       });
+      const val = document.createElement('b');
+      val.className = 'opt-val';
       i.value = String(settings[key]);
+      val.textContent = fmt(settings[key]);
       i.oninput = () => {
         settings[key] = Number(i.value);
+        val.textContent = fmt(settings[key]);
         saveSettings();
       };
-      row(list, name).appendChild(i);
+      wrap.append(i, val);
+      row(list, name).appendChild(wrap);
     };
 
-    slider('Volume generale', 'volume', 0, 1);
-    slider('Volume ambientale', 'ambientVolume', 0, 1);
-    slider('Sensibilità', 'sensitivity', 0.3, 2.5);
+    const pct = (v: number) => `${Math.round(v * 100)}%`;
+    slider('Volume generale', 'volume', 0, 1, pct);
+    slider('Volume ambientale', 'ambientVolume', 0, 1, pct);
+    slider('Sensibilità', 'sensitivity', 0.3, 2.5, (v) => `${v.toFixed(2)}×`);
 
     const clampedQ = Math.max(0, Math.min(QUALITY_PROFILES.length - 1, settings.quality));
     button(
@@ -339,7 +417,7 @@ export function createMenu(
         settings.autoQuality = false;
         onQuality(settings.quality, false);
         saveSettings();
-        options();
+        renderOptions();
       },
       row(list, 'Qualità Grafica'),
     );
@@ -350,7 +428,7 @@ export function createMenu(
         settings.autoQuality = !settings.autoQuality;
         onQuality(settings.quality, settings.autoQuality);
         saveSettings();
-        options();
+        renderOptions();
       },
       row(list, 'Qualità Automatica'),
     );
@@ -360,23 +438,30 @@ export function createMenu(
       () => {
         settings.mph = !settings.mph;
         saveSettings();
-        options();
+        renderOptions();
       },
       row(list, 'Unità'),
     );
-
-    button('Mappa Tastiera ›', controls, row(list, 'Comandi'));
   }
 
-  home();
+  renderHome();
   return {
     open: () => {
-      home();
+      renderHome();
       root.hidden = false;
-      document.exitPointerLock();
+      if (document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+        document.exitPointerLock();
+      }
+    },
+    handleEscape: () => {
+      if (document.body.dataset.binding === '1') return;
+      goBack(true);
     },
     get visible() {
       return !root.hidden;
+    },
+    get currentView() {
+      return viewStack[viewStack.length - 1] ?? 'home';
     },
   };
 }
