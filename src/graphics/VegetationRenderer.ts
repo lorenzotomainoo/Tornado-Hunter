@@ -504,9 +504,10 @@ const sunflowerVertex = /* glsl */ `
     }
 
     float seed = rnd(offset);
-    float fade = inner > 0.5 ? smoothstep(inner - 5.0, inner + 2.0, dist + seed * 2.4) : 1.0;
-    fade *= 1.0 - smoothstep(outer - 8.0, outer, dist + seed * 3.0);
-    if (fade < 0.01) {
+    // LOD swap at full size (never shrink near the player); only the far horizon fades out
+    float edge = dist + rnd(offset + 5.1) * 3.0;
+    float fade = inner > 0.5 ? 1.0 - smoothstep(outer - 8.0, outer, dist + seed * 3.0) : 1.0;
+    if ((inner > 0.5 ? edge < inner : edge >= outer) || fade < 0.01) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       return;
     }
@@ -830,7 +831,7 @@ export function createWheat(
 
   // 2-Tier Sculpted 3D Sunflower LOD (MODELLO_GIRASOLE.html — trampled smoothly, NO solid collider!)
   const sunflowerHero = makeLayer(buildSculptedSunflowerGeometry('hero'), sunflowerVertex, sunflowerFragment, 0, 0.34, 1.58, 2, 48 * 48, 1.0);
-  const sunflowerFar = makeLayer(buildSculptedSunflowerGeometry('far'), sunflowerVertex, sunflowerFragment, 0, 0.38, 1.56, 2, 160 * 160, 1.07);
+  const sunflowerFar = makeLayer(buildSculptedSunflowerGeometry('far'), sunflowerVertex, sunflowerFragment, 0, 0.38, 1.56, 2, 160 * 160, 1.0);
 
   const layers = [wheatHero, wheatMid, wheatFar, sunflowerHero, sunflowerFar];
 
@@ -852,10 +853,10 @@ export function createWheat(
     wheatFar.fill(farSp, Math.max(20, midR - 6), farR);
 
     // Sculpted 3D sunflower fields: Hero close-up -> Radiant Far bloom horizon
-    const sfHeroR = Math.round(12 + profile.level * 2.5); // 12..22m
+    const sfHeroR = 16 + profile.level * 3; // 16..28m, far enough that the model swap is hard to notice
     const sfFarR = Math.round(farR * 0.78);
     sunflowerHero.fill(Math.max(0.90, profile.wheatNearSpacing * 2.35), 0, sfHeroR);
-    sunflowerFar.fill(Math.max(1.75, profile.wheatFarSpacing * 0.88), Math.max(9, sfHeroR - 3.5), sfFarR);
+    sunflowerFar.fill(Math.max(1.75, profile.wheatFarSpacing * 0.88), sfHeroR, sfFarR);
   }
 
   const worker = new Worker(new URL('../vegetation/wheat.worker.ts', import.meta.url), { type: 'module' });

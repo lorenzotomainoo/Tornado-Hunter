@@ -175,7 +175,7 @@ export const QUALITY_PROFILES: readonly QualityProfile[] = [
     maxTextureSize: 1024,
     maxDetailTextureSize: 1024,
     shadowsEnabled: true,
-    shadowMapSize: 4096,
+    shadowMapSize: 3072,
     shadowDistance: 84,
     shadowRadius: 2.8,
     headlightShadows: false,

@@ -106,8 +106,15 @@ const CinemaGradeShader = {
       col *= stormGrade * nightGrade;
 
       // Subtle cinematic S-curve contrast & natural saturation preservation
-      col = mix(vec3(luma), col, mix(1.08, 0.93, dark * 0.55));
-      col = clamp(col * col * (3.0 - 2.0 * col) * 0.14 + col * 0.86, 0.0, 1.0);
+      col = mix(vec3(luma), col, mix(1.18, 0.93, dark * 0.55));
+      // Deeper contrast by day, gentler at night and under storms so shadows stay readable
+      float punch = 0.14 + 0.15 * (1.0 - night) * (1.0 - dark);
+      col = clamp(col * col * (3.0 - 2.0 * col) * punch + col * (1.0 - punch), 0.0, 1.0);
+
+      // Film-style split toning: cool shadows, warm highlights
+      col += vec3(-0.012, 0.004, 0.022) * (1.0 - smoothstep(0.0, 0.5, luma));
+      col += vec3(0.025, 0.010, -0.015) * smoothstep(0.4, 1.0, luma);
+      col = clamp(col, 0.0, 1.0);
 
       // Gentle optical vignette framing the storm horizon
       float vig = 1.0 - vignetteAmt * smoothstep(0.24, 0.95, r2 * 2.1);
@@ -148,6 +155,10 @@ export class PostProcessingPipeline {
   private readonly size = new THREE.Vector2();
   public sceneCalls = 0;
   public sceneTriangles = 0;
+  private dynScale = 1;
+  private lastT = 0;
+  private avgMs = 16.7;
+  private hold = 3;
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.renderer = renderer;
@@ -230,6 +241,8 @@ export class PostProcessingPipeline {
     }
 
     this.bloomPass.enabled = profile.bloomEnabled;
+    this.dynScale = 1;
+    this.hold = 3;
     // When hardware 4x MSAA is active, SMAA is unnecessary (and avoids edge-filter stippling over fine wheat!);
     // keep SMAA as fallback on WebGL1 or 2x/0x tiers where enabled.
     this.smaaPass.enabled = profile.smaaEnabled && wantedSamples < 4;
@@ -281,7 +294,7 @@ export class PostProcessingPipeline {
     const rawDpr = this.renderer.getPixelRatio();
     const rawPixels = Math.max(1, width * height * rawDpr * rawDpr);
     const scaleCap = rawPixels > this.maxPixels ? Math.sqrt(this.maxPixels / rawPixels) : 1.0;
-    const effDpr = Math.max(0.5, rawDpr * scaleCap);
+    const effDpr = Math.max(0.5, rawDpr * scaleCap * this.dynScale);
     const smaaOn = this.smaaPass.enabled;
 
     if (
@@ -316,7 +329,29 @@ export class PostProcessingPipeline {
     }
   }
 
+  /** Dynamic resolution: trades a little sharpness for a steady frame rate in heavy storms. */
+  private adaptResolution(): void {
+    const now = performance.now();
+    const ms = now - this.lastT;
+    this.lastT = now;
+    if (ms <= 0 || ms > 100) return;
+    this.avgMs += (ms - this.avgMs) * 0.08;
+    this.hold -= ms / 1000;
+    if (this.hold > 0) return;
+    if (this.avgMs > 18.5 && this.dynScale > 0.65) {
+      this.dynScale = Math.max(0.65, this.dynScale - 0.1);
+      this.hold = 1;
+    } else if (this.avgMs < 17.2 && this.dynScale < 1) {
+      this.dynScale = Math.min(1, this.dynScale + 0.05);
+      this.hold = 5;
+    } else {
+      return;
+    }
+    this.resize(this.lastW, this.lastH);
+  }
+
   render(weather: Weather): void {
+    this.adaptResolution();
     if (this.bypass) {
       // Minimal tier: direct zero-RT hardware rendering with renderer ACESFilmicToneMapping
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;

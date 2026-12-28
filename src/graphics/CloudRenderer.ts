@@ -293,16 +293,24 @@ const skyFragment = /* glsl */ `
     float sunAmt = max(sunCos, 0.0);
     float diskClear = pow(max(0.0, 1.0 - cover), 2.1) * (1.0 - night * 0.92);
     float haloClear = (1.0 - cover * 0.78) * (1.0 - night * 0.85);
-    col += sunColor * (pow(sunAmt, 950.0) * 5.0 * diskClear + (pow(sunAmt, 42.0) * 0.38 + pow(sunAmt, 5.0) * 0.14) * haloClear);
+    col += sunColor * (pow(sunAmt, 950.0) * 5.0 * diskClear + (pow(sunAmt, 42.0) * 0.26 + pow(sunAmt, 5.0) * 0.07) * haloClear);
 
     // Night stars & soft moon glow when sky is clear at night
     if (night > 0.2 && ray.y > 0.04) {
       float moon = max(sunCos, 0.0);
-      col += vec3(0.75, 0.85, 1.0) * (pow(moon, 1200.0) * 3.5 + pow(moon, 18.0) * 0.14) * night * (1.0 - cover * 0.85);
-      vec2 starGrid = floor(ray.xz / (ray.y + 0.12) * 190.0);
-      float starRnd = hash12(starGrid);
-      float star = smoothstep(0.9965, 0.9998, starRnd) * smoothstep(0.05, 0.35, ray.y) * night * (1.0 - cover * 0.92);
-      col += vec3(0.85, 0.9, 1.0) * star * (0.7 + 0.3 * sin(time * 2.5 + starRnd * 60.0));
+      float moonDisk = smoothstep(0.99984, 0.99991, sunCos) * (0.65 + 0.7 * n4(ray * 22.0).r);
+      col += vec3(0.75, 0.85, 1.0) * (moonDisk * 1.6 + pow(moon, 900.0) * 0.35 + pow(moon, 18.0) * 0.12) * night * (1.0 - cover * 0.85);
+      float clearNight = smoothstep(0.05, 0.35, ray.y) * night * (1.0 - cover * 0.92);
+      // Milky Way band
+      float bandD = dot(ray, vec3(0.72, -0.34, 0.6)) * 4.5;
+      float milky = exp(-bandD * bandD) * smoothstep(0.35, 0.85, n4(ray * 3.0).r * 0.65 + n4(ray * 9.0).b * 0.35);
+      col += vec3(0.10, 0.12, 0.19) * milky * clearNight;
+      // Round stars with varied size and colour
+      vec2 starUv = ray.xz / (ray.y + 0.3) * 150.0;
+      float starRnd = hash12(floor(starUv));
+      float star = step(0.985 - milky * 0.03, starRnd) * smoothstep(0.42, 0.08, length(fract(starUv) - 0.5));
+      vec3 starCol = mix(vec3(1.0, 0.86, 0.7), vec3(0.75, 0.86, 1.0), fract(starRnd * 57.0));
+      col += starCol * star * clearNight * (0.3 + 1.5 * fract(starRnd * 131.0)) * (0.8 + 0.2 * sin(time * 2.5 + starRnd * 600.0));
     }
 
     // Volumetric cloud raymarch with empty-space 2x stepping & horizon-adaptive step LOD

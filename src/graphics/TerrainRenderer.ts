@@ -90,7 +90,7 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
         uniform sampler2D track;
         uniform sampler2D trail;
         uniform vec2 originMod;
-        uniform vec3 sky, fogColor, sunDir;
+        uniform vec3 sky, fogColor, sunDir, zenith, sunColor;
         uniform float wet, time, fogDensity, cover, rain, flash;
 
         varying vec3 vFieldColor;
@@ -336,6 +336,21 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
       .replace(
         '#include <fog_fragment>',
         /* glsl */ `
+        // Fresnel sky reflection on puddles and wet asphalt (clouds, sun glint, lightning)
+        float wetRefl = max(puddleMask, wet * asphMask * 0.35);
+        if (wetRefl > 0.01) {
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          vec3 R = reflect(-V, tWorldNormal);
+          R.y = abs(R.y);
+          float fres = 0.03 + 0.97 * pow(1.0 - clamp(dot(V, tWorldNormal), 0.0, 1.0), 5.0);
+          vec3 refl = mix(sky, zenith, pow(R.y, 0.42));
+          float cl = terrainNoise(R.xz / (R.y + 0.15) * 2.2 + time * 0.03);
+          refl = mix(refl, fogColor * 0.55, smoothstep(0.35, 0.75, cl) * cover);
+          refl += sunColor * pow(max(dot(R, normalize(sunDir)), 0.0), 600.0) * 4.0 * max(1.0 - cover, 0.0);
+          refl += vec3(0.6, 0.7, 1.0) * flash;
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, clamp(fres * wetRefl, 0.0, 0.85));
+        }
+
         float heightAtten = exp(-max(vWorldPos.y + 4.0, 0.0) * 0.015);
         float fd = distCam * fogDensity;
         float fogFactor = 1.0 - exp(-(fd * sqrt(fd)) * mix(0.85, 1.15, heightAtten));

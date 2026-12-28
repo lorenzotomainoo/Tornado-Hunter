@@ -247,7 +247,7 @@ export class LightingSystem {
     this.sun.color.copy(weather.env.sunColor.value);
     const sunClear = (1 - cover * 0.62) * (1 - dark * 0.55);
     // At night, moon provides subtle cool silver directional light
-    const baseSun = night > 0.5 ? 0.45 * (1 - dark * 0.55) : 3.0 * Math.max(0.14, sunClear);
+    const baseSun = night > 0.5 ? 0.8 * (1 - dark * 0.55) : 3.6 * Math.max(0.14, sunClear);
     this.sun.intensity = baseSun;
 
     // Sky/ground hemisphere ambient light
@@ -257,7 +257,7 @@ export class LightingSystem {
       .multiplyScalar((1 - weather.env.wet.value * 0.35) * (1 - night * 0.72));
     this.hemi.color.copy(this.skyCol);
     this.hemi.groundColor.copy(this.groundCol);
-    this.hemi.intensity = (1.35 * (1 - dark * 0.42) * (1 - night * 0.68) + 0.12) + flash * 1.65;
+    this.hemi.intensity = (1.1 * (1 - dark * 0.42) * (1 - night * 0.68) + 0.12) + flash * 1.65;
 
     // Dynamic Lightning Directional Flash aligned to strike direction
     if (flash > 0.01) {

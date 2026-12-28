@@ -16,10 +16,10 @@ export const STATES = [
 ] as const;
 
 export const HOURS = [
-  { name: 'Mattina', dir: [-0.62, 0.44, 0.65], sun: 0xfff0d4, horizon: 0xaab8c2, zenith: 0x3b6594, night: 0.0, exposure: 1.08 },
-  { name: 'Pomeriggio', dir: [0.32, 0.84, 0.43], sun: 0xfffaf0, horizon: 0xb6c4cc, zenith: 0x2d5c94, night: 0.0, exposure: 1.12 },
+  { name: 'Mattina', dir: [-0.62, 0.44, 0.65], sun: 0xffe6bc, horizon: 0xa9bfd6, zenith: 0x2f66a8, night: 0.0, exposure: 1.06 },
+  { name: 'Pomeriggio', dir: [0.32, 0.84, 0.43], sun: 0xfff6e6, horizon: 0xaec8dc, zenith: 0x1f579f, night: 0.0, exposure: 1.08 },
   { name: 'Tramonto', dir: [-0.24, 0.09, 0.96], sun: 0xff8c38, horizon: 0xd88850, zenith: 0x2b3b5e, night: 0.18, exposure: 1.04 },
-  { name: 'Notte', dir: [0.35, 0.52, -0.78], sun: 0x7b98c4, horizon: 0x101824, zenith: 0x050912, night: 1.0, exposure: 0.92 },
+  { name: 'Notte', dir: [0.35, 0.52, -0.78], sun: 0x8fb0e6, horizon: 0x18263d, zenith: 0x060e24, night: 1.0, exposure: 1.05 },
 ] as const;
 
 // Pre-normalized sun directions & colors avoid repeated vector normalization / hex unpacking each frame
@@ -173,7 +173,7 @@ export function createWeather() {
     }
 
     // Distance fog density scales naturally from clear horizon to heavy rain / tornado whiteout
-    env.fogDensity.value = 0.00048 + fogAmt * 0.00175 + rain * 0.00085 + tornadoProximity * 0.0018;
+    env.fogDensity.value = 0.0004 + fogAmt * 0.00175 + rain * 0.00085 + tornadoProximity * 0.0018;
 
     const sunsetDim = hour === 2 ? 0.78 : 1.0;
     const nightDim = 1 - curNight * 0.78;

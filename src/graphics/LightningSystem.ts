@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { audio, isAudioReady } from '../audio/audio';
 import type { Weather } from './WeatherSystem';
 
-const MAX_SEGS = 420; // pre-allocated pooled segment capacity (main bolt + branches + forks)
+const MAX_SEGS = 1400; // pre-allocated pooled segment capacity (main bolt + branches + forks)
 const THUNDER_VARIANTS = 3;
 const THUNDER_RATE = 11025; // >13x Nyquist for 420 Hz lowpass thunder rumble (4x faster bake, 4x less RAM)
 
@@ -36,7 +36,6 @@ export class LightningSystem {
   private active = false;
   private age = 0;
   private duration = 0.28;
-  private seedFlicker = 0;
   private waitBolt = 3.5;
   private waitSheet = 2.0;
 
@@ -105,14 +104,14 @@ export class LightningSystem {
       return { mesh, g, m, pos, posAttr };
     };
 
-    const halo = buildRibbon(2.4, true);
+    const halo = buildRibbon(1.7, true);
     this.haloMesh = halo.mesh;
     this.haloGeo = halo.g;
     this.haloPosAttr = halo.posAttr;
     this.haloMat = halo.m;
     this.haloPos = halo.pos;
 
-    const core = buildRibbon(5.5, false);
+    const core = buildRibbon(9, false);
     this.coreMesh = core.mesh;
     this.coreGeo = core.g;
     this.corePosAttr = core.posAttr;
@@ -210,8 +209,17 @@ export class LightningSystem {
       const nx = cx + (Math.random() - 0.5) * spread;
       const ny = cy - drop * (0.75 + Math.random() * 0.55);
       const nz = cz + (Math.random() - 0.5) * spread;
-      const w = width * (1 - (i / steps) * 0.35);
-      this.pushSeg(cx, cy, cz, nx, ny, nz, w);
+      const w = width * (1 - (i / steps) * (depth === 2 ? 0.35 : 0.8)); // branches taper to a point
+      // Fractal jag: split every step into 3 kinked sub-segments
+      let px = cx, py = cy, pz = cz;
+      for (let k = 1; k <= 3; k++) {
+        const j = k < 3 ? spread * 0.22 : 0;
+        const qx = cx + ((nx - cx) * k) / 3 + (Math.random() - 0.5) * j;
+        const qy = cy + ((ny - cy) * k) / 3 + (Math.random() - 0.5) * j * 0.5;
+        const qz = cz + ((nz - cz) * k) / 3 + (Math.random() - 0.5) * j;
+        this.pushSeg(px, py, pz, qx, qy, qz, w);
+        px = qx; py = qy; pz = qz;
+      }
       if (depth > 0 && Math.random() < (depth === 2 ? 0.24 : 0.16)) {
         const subSteps = Math.max(3, Math.floor(steps * 0.42));
         this.generateBranch(nx, ny, nz, subSteps, w * 0.55, spread * 1.15, drop * 0.85, depth - 1);
@@ -232,7 +240,7 @@ export class LightningSystem {
       const a = this.segA[i]!;
       const b = this.segB[i]!;
       const wCore = this.segW[i]!;
-      const wHalo = wCore * 6.5;
+      const wHalo = wCore * 9;
 
       // Cross of unnormalized (b - a) and (camPos - mid) yields exact ribbon side axis with 1 sqrt instead of 3
       this.tmpMid.addVectors(a, b).multiplyScalar(0.5);
@@ -312,8 +320,7 @@ export class LightningSystem {
 
     this.active = true;
     this.age = 0;
-    this.duration = 0.24 + Math.random() * 0.14;
-    this.seedFlicker = Math.random() * 20;
+    this.duration = 0.42 + Math.random() * 0.2;
     this.coreMesh.visible = this.haloMesh.visible = true;
 
     weather.env.flashPos.value.set(sx, 580, sz);
@@ -340,9 +347,9 @@ export class LightningSystem {
         this.coreMesh.visible = this.haloMesh.visible = false;
       } else {
         const u = this.age / this.duration;
-        // Authentic multi-stroke lightning flicker envelope
-        const flicker = 0.55 + 0.45 * Math.sin(u * 26.0 + this.seedFlicker) * Math.cos(u * 13.0);
-        const env = (1 - u) * Math.max(0.15, flicker);
+        // Leader flash followed by two return strokes, with near-darkness in between
+        const flicker = Math.max(Math.exp(-u * 12), 0.85 * Math.exp(-Math.abs(u - 0.38) * 20), 0.65 * Math.exp(-Math.abs(u - 0.68) * 16));
+        const env = (1 - u * 0.5) * Math.max(0.06, flicker);
         this.coreMat.uniforms.intensity!.value = env;
         this.haloMat.uniforms.intensity!.value = env * 0.85;
         if (env > 0.55) {

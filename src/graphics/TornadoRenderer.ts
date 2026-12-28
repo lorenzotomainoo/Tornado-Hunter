@@ -267,7 +267,7 @@ const funnelShader = /* glsl */ `
           // Macro-only adaptive self-shadowing: skip skyOcc beyond 900m or deep core (<28%), skip both below 16%
           float sunLit;
           float ambLit;
-          if (through > 0.28 && t < 900.0) {
+          if (through > 0.55 && t < 900.0) {
             float lightOcc = densityShadow(p + sunShadowOff, vp);
             float skyOcc = densityShadow(p + vec3(0.0, 32.0, 0.0), vp);
             sunLit = exp(-lightOcc * 2.6);
@@ -285,6 +285,9 @@ const funnelShader = /* glsl */ `
           vec3 direct = directMul * (sunLit * (0.85 + forwardScatter * 0.45));
           vec3 c = baseAlbedo * (ambLit * ambTint + direct);
 
+          // Silver lining on the thin sunlit edges of the funnel
+          c += sunColor * forwardScatter * (1.0 - d) * (1.0 - night) * 0.14 * (1.0 - dustW);
+
           // Rim atmospheric edge sheen + eerie lightning flash silhouette backlighting!
           if (flash > 0.01) {
             float flashSide = 0.45 + 0.85 * (1.0 - d * 0.65);
@@ -295,7 +298,7 @@ const funnelShader = /* glsl */ `
           sum += c * a * through;
           through *= 1.0 - a;
           if (first < 0.0 && through < 0.90) first = t;
-          if (through < 0.02) break;
+          if (through < 0.035) break;
         }
         coarse = false;
         t += len;
@@ -564,6 +567,7 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
   const lastStampZ = [Number.NaN, Number.NaN];
   const infoBuf = { x: 0, z: 0, radius: 0, ef: 0, strength: 0, twins: false, contact: false, kindName: '', peakWind: 0 };
   let kind = -1, ef = 0, radius = 0, flareMul = 1, bendMul = 1, age = 0, duration = 1, heading = 0, speed = 10, seek = 0, strength = 0;
+  let baseSteps = 47;
   let baseDebrisCount = 1800;
   let basePuffCount = 130;
 
@@ -571,6 +575,7 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
     const rawSteps = profile.tornadoSteps;
     // Diminishing step curve above 44 (paired with 2x empty-space stepping gives crisp silhouettes with ~35% fewer steps)
     const effSteps = rawSteps <= 44 ? rawSteps : Math.round(44 + (rawSteps - 44) * 0.45);
+    baseSteps = effSteps;
     baseDebrisCount = Math.min(3200, profile.tornadoDebrisCount);
     basePuffCount = Math.min(180, Math.max(60, Math.round(profile.tornadoDebrisCount * 0.055)));
     for (let i = 0; i < vortices.length; i++) {
@@ -581,7 +586,7 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
     }
   }
 
-  function spawn(x: number, z: number, look?: number): string {
+  function spawn(x: number, z: number, look?: number, instant = false): string {
     // Always randomize tornado type, EF rating, morphology/shape, trajectory, duration & spawn distance
     kind = Math.floor(Math.random() * KINDS.length);
     const k = KINDS[kind]!;
@@ -599,7 +604,9 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
     seek = Math.random() < 0.35 ? rand(6, 16) : 0;
     lastStampX[0] = lastStampX[1] = Number.NaN;
     lastStampZ[0] = lastStampZ[1] = Number.NaN;
-    const d = rand(560, 1020) + radius;
+    // Manual spawn (key G): skip the invisible build-up and appear closer
+    if (instant) age = duration * 0.22;
+    const d = (instant ? rand(320, 520) : rand(560, 1020)) + radius;
     pos.set(x + Math.sin(dir) * d, z + Math.cos(dir) * d);
     return `${k.name} EF${ef}`;
   }
@@ -712,6 +719,8 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
       const sx = wx - origin.x;
       const sz = wz - origin.z;
 
+      // Twin vortices raymarch two volumes: fewer steps each keeps the frame budget
+      v.u.stormSteps!.value = baseSteps * (kind === 4 ? 0.72 : 1);
       v.u.base!.value.set(sx, -4, sz);
       v.u.radius!.value = r;
       v.u.flare!.value = flare;

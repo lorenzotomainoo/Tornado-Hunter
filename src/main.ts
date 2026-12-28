@@ -243,7 +243,7 @@ async function start(): Promise<void> {
   const twister = () => {
     const f = camera.getWorldDirection(fwdTmp);
     weather.supercell();
-    say(tornado.spawn(world.origin.x + camera.position.x, world.origin.z + camera.position.z, Math.atan2(f.x, f.z)));
+    say(tornado.spawn(world.origin.x + camera.position.x, world.origin.z + camera.position.z, Math.atan2(f.x, f.z), true));
   };
 
   // Randomize initial tornado creation delay once storm clouds roll in
