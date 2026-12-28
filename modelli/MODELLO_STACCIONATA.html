@@ -1,0 +1,1362 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Staccionata in Legno 3D — Vista Studio 360°</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background-color: #cfd4dc;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            outline: none;
+            touch-action: none;
+        }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+        import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+        import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+        import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
+
+        // =====================================================================
+        // 1. PRNG DETERMINISTICO PER TEXTURE E VARIAZIONI NATURALI
+        // =====================================================================
+        function createPRNG(seed) {
+            let s = seed >>> 0;
+            return function () {
+                s = (s + 0x6D2B79F5) >>> 0;
+                let t = Math.imul(s ^ (s >>> 15), 1 | s);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+
+        // =====================================================================
+        // 2. TEXTURE PBR PROCEDURALI 1024x1024
+        //    - Legno stagionato di quercia/cedro (albedo, bumpMap, roughnessMap)
+        //    - Anelli di accrescimento radiali (End-Grain)
+        //    - Acciaio zincato forgiato per bulloni e rondelle
+        //    - Terreno diorama prato e sentiero lungo la staccionata
+        // =====================================================================
+        function createWeatheredWoodTextures(options = {}) {
+            const {
+                seed = 3101,
+                baseHue = 28,
+                baseSat = 30,
+                baseLight = 36,
+                verticalGrain = true,
+                dampBottom = true,
+                sunBleach = true
+            } = options;
+
+            const size = 1024;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            const rough = document.createElement('canvas');
+            rough.width = rough.height = size;
+            const rctx = rough.getContext('2d');
+
+            const rand = createPRNG(seed);
+
+            actx.fillStyle = `hsl(${baseHue}, ${baseSat}%, ${baseLight}%)`;
+            actx.fillRect(0, 0, size, size);
+            bctx.fillStyle = '#808080';
+            bctx.fillRect(0, 0, size, size);
+            rctx.fillStyle = '#c8c8c8';
+            rctx.fillRect(0, 0, size, size);
+
+            // Fibre longitudinali ricche
+            const fibers = 1800;
+            for (let i = 0; i < fibers; i++) {
+                const pos = rand() * size;
+                const thick = 1.0 + rand() * 3.6;
+                const lumShift = (rand() - 0.5) * 22;
+                const satShift = (rand() - 0.5) * 14;
+                const l = Math.max(12, Math.min(80, baseLight + lumShift));
+                const s = Math.max(6, Math.min(58, baseSat + satShift));
+
+                actx.strokeStyle = `hsla(${baseHue + (rand() - 0.5) * 6}, ${s}%, ${l}%, 0.34)`;
+                actx.lineWidth = thick;
+
+                const bLum = Math.floor(128 + lumShift * 4.5);
+                bctx.strokeStyle = `rgba(${bLum}, ${bLum}, ${bLum}, 0.36)`;
+                bctx.lineWidth = thick * 0.9;
+
+                const rLum = Math.floor(205 - lumShift * 2.2);
+                rctx.strokeStyle = `rgba(${rLum}, ${rLum}, ${rLum}, 0.32)`;
+                rctx.lineWidth = thick * 0.85;
+
+                const amp = 6 + rand() * 16;
+                const freq = 1 + Math.floor(rand() * 3);
+                const phase = rand() * Math.PI * 2;
+
+                [actx, bctx, rctx].forEach((ctx) => {
+                    ctx.beginPath();
+                    for (let step = 0; step <= 24; step++) {
+                        const t = step / 24;
+                        const main = t * size;
+                        const wave = Math.sin(t * Math.PI * 2 * freq + phase) * amp;
+                        const x = verticalGrain ? pos + wave : main;
+                        const y = verticalGrain ? main : pos + wave;
+                        if (step === 0) ctx.moveTo(x, y);
+                        else ctx.lineTo(x, y);
+                    }
+                    ctx.stroke();
+                });
+            }
+
+            // Nodi naturali del legno
+            for (let k = 0; k < 11; k++) {
+                const kx = rand() * size;
+                const ky = rand() * size;
+                const rx = verticalGrain ? (6 + rand() * 10) : (16 + rand() * 24);
+                const ry = verticalGrain ? (16 + rand() * 24) : (6 + rand() * 10);
+
+                for (let ring = 4; ring >= 1; ring--) {
+                    const scale = ring * 0.34;
+                    actx.fillStyle = ring === 1 ? 'rgba(24, 15, 9, 0.86)' : 'rgba(54, 36, 22, 0.32)';
+                    actx.beginPath();
+                    actx.ellipse(kx, ky, rx * scale, ry * scale, 0, 0, Math.PI * 2);
+                    actx.fill();
+
+                    bctx.fillStyle = ring === 1 ? '#1e1e1e' : '#585858';
+                    bctx.beginPath();
+                    bctx.ellipse(kx, ky, rx * scale, ry * scale, 0, 0, Math.PI * 2);
+                    bctx.fill();
+                }
+            }
+
+            // Crepe da essiccazione (drying checks)
+            for (let c = 0; c < 48; c++) {
+                const p0 = rand() * size;
+                const start = rand() * size * 0.8;
+                const len = 45 + rand() * 190;
+                actx.strokeStyle = 'rgba(20, 14, 10, 0.80)';
+                actx.lineWidth = 1.6 + rand() * 2.4;
+                bctx.strokeStyle = '#141414';
+                bctx.lineWidth = 2.4 + rand() * 2.6;
+
+                [actx, bctx].forEach((ctx) => {
+                    ctx.beginPath();
+                    if (verticalGrain) {
+                        ctx.moveTo(p0, start);
+                        ctx.lineTo(p0 + (rand() - 0.5) * 6, start + len);
+                    } else {
+                        ctx.moveTo(start, p0);
+                        ctx.lineTo(start + len, p0 + (rand() - 0.5) * 6);
+                    }
+                    ctx.stroke();
+                });
+            }
+
+            // Riflessi argentati da esposizione solare (sun-bleached silver highlights)
+            if (sunBleach) {
+                for (let s = 0; s < 220; s++) {
+                    const sx = rand() * size;
+                    const sy = rand() * size;
+                    const sw = verticalGrain ? (2 + rand() * 5) : (40 + rand() * 110);
+                    const sh = verticalGrain ? (40 + rand() * 110) : (2 + rand() * 5);
+                    actx.fillStyle = 'rgba(218, 214, 206, 0.08)';
+                    actx.fillRect(sx, sy, sw, sh);
+                }
+            }
+
+            // Patina umida e muschiosa alla base dei pali (y < 0.30m)
+            if (dampBottom && verticalGrain) {
+                const dampGrad = actx.createLinearGradient(0, size * 0.72, 0, size);
+                dampGrad.addColorStop(0.0, 'rgba(32, 26, 18, 0.0)');
+                dampGrad.addColorStop(0.55, 'rgba(36, 32, 20, 0.36)');
+                dampGrad.addColorStop(1.0, 'rgba(22, 18, 12, 0.68)');
+                actx.fillStyle = dampGrad;
+                actx.fillRect(0, size * 0.72, size, size * 0.28);
+
+                for (let m = 0; m < 95; m++) {
+                    const mx = rand() * size;
+                    const my = size * (0.76 + rand() * 0.24);
+                    const mr = 6 + rand() * 18;
+                    actx.fillStyle = 'rgba(64, 88, 36, 0.32)';
+                    actx.beginPath();
+                    actx.ellipse(mx, my, mr, mr * 0.65, rand() * Math.PI, 0, Math.PI * 2);
+                    actx.fill();
+                }
+            }
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.wrapS = map.wrapT = THREE.RepeatWrapping;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bump);
+            bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+            bumpMap.anisotropy = 8;
+
+            const roughnessMap = new THREE.CanvasTexture(rough);
+            roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+            roughnessMap.anisotropy = 8;
+
+            return { map, bumpMap, roughnessMap };
+        }
+
+        // Anelli di accrescimento radiali (End-Grain) per teste pali e travi
+        function createEndGrainTextures() {
+            const size = 1024;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            const cx = size * 0.5;
+            const cy = size * 0.5;
+            const maxR = size * 0.49;
+
+            actx.fillStyle = '#9c784c';
+            actx.fillRect(0, 0, size, size);
+            bctx.fillStyle = '#808080';
+            bctx.fillRect(0, 0, size, size);
+
+            const rand = createPRNG(7741);
+
+            const rings = 30;
+            for (let r = rings; r >= 1; r--) {
+                const frac = r / rings;
+                const radius = frac * maxR;
+                const lum = frac < 0.55 ? (32 + frac * 22) : (48 + (frac - 0.55) * 32);
+                actx.fillStyle = `hsl(30, 36%, ${lum}%)`;
+                actx.beginPath();
+                for (let a = 0; a <= 56; a++) {
+                    const theta = (a / 56) * Math.PI * 2;
+                    const wobble = 1.0 + 0.045 * Math.sin(theta * 3.0 + r * 0.4) + 0.025 * Math.cos(theta * 5.0);
+                    const px = cx + Math.cos(theta) * radius * wobble;
+                    const py = cy + Math.sin(theta) * radius * wobble;
+                    if (a === 0) actx.moveTo(px, py);
+                    else actx.lineTo(px, py);
+                }
+                actx.closePath();
+                actx.fill();
+
+                actx.strokeStyle = 'rgba(42, 26, 14, 0.48)';
+                actx.lineWidth = 3.2;
+                actx.stroke();
+
+                bctx.strokeStyle = r % 2 === 0 ? '#a8a8a8' : '#5c5c5c';
+                bctx.lineWidth = 3.5;
+                bctx.stroke();
+            }
+
+            // Spacchi radiali dal centro
+            for (let s = 0; s < 10; s++) {
+                const ang = (s / 10) * Math.PI * 2 + (rand() - 0.5) * 0.35;
+                const len = maxR * (0.45 + rand() * 0.48);
+                actx.strokeStyle = 'rgba(24, 15, 9, 0.86)';
+                actx.lineWidth = 3.5 + rand() * 4.5;
+                actx.beginPath();
+                actx.moveTo(cx, cy);
+                actx.lineTo(cx + Math.cos(ang) * len, cy + Math.sin(ang) * len);
+                actx.stroke();
+
+                bctx.strokeStyle = '#181818';
+                bctx.lineWidth = 4.5;
+                bctx.beginPath();
+                bctx.moveTo(cx, cy);
+                bctx.lineTo(cx + Math.cos(ang) * len, cy + Math.sin(ang) * len);
+                bctx.stroke();
+            }
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            const bumpMap = new THREE.CanvasTexture(bump);
+            return { map, bumpMap };
+        }
+
+        // Acciaio zincato forgiato con patina per bulloni e rondelle
+        function createGalvanizedSteelTextures() {
+            const size = 1024;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            const rough = document.createElement('canvas');
+            rough.width = rough.height = size;
+            const rctx = rough.getContext('2d');
+
+            actx.fillStyle = '#adb5bd';
+            actx.fillRect(0, 0, size, size);
+            bctx.fillStyle = '#808080';
+            bctx.fillRect(0, 0, size, size);
+            rctx.fillStyle = '#686868';
+            rctx.fillRect(0, 0, size, size);
+
+            const rand = createPRNG(6012);
+            // Cristalli di zincatura e micro-ossidazione
+            for (let i = 0; i < 4000; i++) {
+                const x = rand() * size;
+                const y = rand() * size;
+                const r = 3 + rand() * 10;
+                const bright = rand() > 0.48;
+                actx.fillStyle = bright ? 'rgba(235, 240, 245, 0.16)' : 'rgba(95, 102, 110, 0.18)';
+                actx.fillRect(x, y, r, r);
+
+                bctx.fillStyle = bright ? 'rgba(165, 165, 165, 0.25)' : 'rgba(95, 95, 95, 0.25)';
+                bctx.fillRect(x, y, r, r);
+
+                rctx.fillStyle = bright ? 'rgba(72, 72, 72, 0.25)' : 'rgba(145, 145, 145, 0.25)';
+                rctx.fillRect(x, y, r, r);
+            }
+
+            // Leggere tracce di ossidazione bruna
+            for (let o = 0; o < 180; o++) {
+                const ox = rand() * size;
+                const oy = rand() * size;
+                const or = 4 + rand() * 14;
+                actx.fillStyle = 'rgba(112, 74, 42, 0.14)';
+                actx.beginPath();
+                actx.arc(ox, oy, or, 0, Math.PI * 2);
+                actx.fill();
+            }
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            const bumpMap = new THREE.CanvasTexture(bump);
+            const roughnessMap = new THREE.CanvasTexture(rough);
+            return { map, bumpMap, roughnessMap };
+        }
+
+        // Terreno prato & sentiero battuto lungo la staccionata
+        function createPastureGroundTextures() {
+            const size = 1024;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            const cx = size * 0.5;
+            const cy = size * 0.5;
+
+            actx.fillStyle = '#536d32';
+            actx.fillRect(0, 0, size, size);
+            bctx.fillStyle = '#808080';
+            bctx.fillRect(0, 0, size, size);
+
+            // Fascia centrale di terra battuta e sentiero lungo la linea dei pali
+            const soilGrad = actx.createRadialGradient(cx, cy, size * 0.08, cx, cy, size * 0.45);
+            soilGrad.addColorStop(0.0, '#6e5d47');
+            soilGrad.addColorStop(0.54, '#645940');
+            soilGrad.addColorStop(0.84, '#586935');
+            soilGrad.addColorStop(1.0, 'rgba(83, 109, 50, 0.0)');
+            actx.fillStyle = soilGrad;
+            actx.fillRect(0, 0, size, size);
+
+            const rand = createPRNG(5150);
+            for (let i = 0; i < 16000; i++) {
+                const x = rand() * size;
+                const y = rand() * size;
+                const d = Math.hypot(x - cx, y - cy) / (size * 0.5);
+                const r = 1.0 + rand() * 3.8;
+
+                if (d > 0.60 && rand() > 0.25) {
+                    actx.fillStyle = rand() > 0.5 ? 'rgba(68, 94, 34, 0.34)' : 'rgba(108, 134, 56, 0.28)';
+                    bctx.fillStyle = 'rgba(170, 170, 170, 0.28)';
+                } else {
+                    actx.fillStyle = rand() > 0.5 ? 'rgba(142, 128, 106, 0.30)' : 'rgba(58, 48, 36, 0.34)';
+                    bctx.fillStyle = rand() > 0.5 ? 'rgba(200, 200, 200, 0.35)' : 'rgba(60, 60, 60, 0.35)';
+                }
+                actx.beginPath();
+                actx.arc(x, y, r, 0, Math.PI * 2);
+                actx.fill();
+
+                bctx.beginPath();
+                bctx.arc(x, y, r, 0, Math.PI * 2);
+                bctx.fill();
+            }
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bump);
+            bumpMap.anisotropy = 8;
+
+            return { map, bumpMap };
+        }
+
+        // =====================================================================
+        // 3. COSTRUTTORI GEOMETRIA ORGANICA DEL LEGNO & BULLONERIA 3D
+        // =====================================================================
+
+        // Palo quadrato (0.15m x 0.15m, ~1.36m) con spigoli smussati,
+        // cappello piramidale a 4 falde con scanalatura salvagoccia (drip groove)
+        // e cumulo di terra compattata alla base
+        function createSculptedRanchPost(woodMat, endGrainMat, soilMoundMat, options = {}) {
+            const {
+                width = 0.15,
+                height = 1.36,
+                withMound = true
+            } = options;
+
+            const postGroup = new THREE.Group();
+            const capH = 0.052;
+            const grooveH = 0.014;
+            const shaftH = height - capH - grooveH;
+
+            // Fusto principale smussato
+            const shaftGeo = new RoundedBoxGeometry(width, shaftH, width, 4, 0.016);
+            shaftGeo.translate(0, shaftH * 0.5 - 0.02, 0);
+            const shaftMesh = new THREE.Mesh(shaftGeo, woodMat);
+            shaftMesh.castShadow = true;
+            shaftMesh.receiveShadow = true;
+            postGroup.add(shaftMesh);
+
+            // Scanalatura salvagoccia (drip groove) sotto il cappello
+            const grooveGeo = new RoundedBoxGeometry(width * 0.88, grooveH + 0.008, width * 0.88, 2, 0.004);
+            grooveGeo.translate(0, shaftH + grooveH * 0.5 - 0.02, 0);
+            const grooveMesh = new THREE.Mesh(grooveGeo, endGrainMat);
+            grooveMesh.castShadow = true;
+            grooveMesh.receiveShadow = true;
+            postGroup.add(grooveMesh);
+
+            // Cappello piramidale smussato a 4 falde
+            const hw = width * 0.51;
+            const topW = width * 0.15;
+            const capGeo = new THREE.CylinderGeometry(topW * Math.SQRT2, hw * Math.SQRT2, capH, 4, 1);
+            capGeo.rotateY(Math.PI * 0.25);
+            capGeo.translate(0, shaftH + grooveH + capH * 0.5 - 0.022, 0);
+            const capMesh = new THREE.Mesh(capGeo, woodMat);
+            capMesh.castShadow = true;
+            capMesh.receiveShadow = true;
+            postGroup.add(capMesh);
+
+            // Piccolo cumulo di terra compattata attorno al piede del palo
+            if (withMound) {
+                const moundGeo = new THREE.CylinderGeometry(width * 0.72, width * 1.38, 0.048, 16);
+                const mPos = moundGeo.attributes.position;
+                for (let i = 0; i < mPos.count; i++) {
+                    const x = mPos.getX(i);
+                    const y = mPos.getY(i);
+                    const z = mPos.getZ(i);
+                    const ang = Math.atan2(z, x);
+                    const noise = 1.0 + 0.12 * Math.sin(ang * 4.0) + 0.08 * Math.cos(ang * 7.0);
+                    mPos.setXYZ(i, x * noise, y, z * noise);
+                }
+                moundGeo.translate(0, 0.018, 0);
+                moundGeo.computeVertexNormals();
+                const mound = new THREE.Mesh(moundGeo, soilMoundMat);
+                mound.receiveShadow = true;
+                mound.castShadow = true;
+                postGroup.add(mound);
+            }
+
+            return postGroup;
+        }
+
+        // Traversa orizzontale smussata (0.145m x 0.042m) con leggero arco organico (bow/camber)
+        function createSculptedRailGeometry(length, height = 0.145, thickness = 0.042, bowY = 0.011, bowZ = 0.006) {
+            // Suddivide lungo X tramite BoxGeometry multi-segmento + smussatura
+            const segX = 18;
+            const geo = new THREE.BoxGeometry(length, height, thickness, segX, 3, 2);
+            const pos = geo.attributes.position;
+            const halfL = length * 0.5;
+            const halfH = height * 0.5;
+            const halfT = thickness * 0.5;
+            const bevel = 0.008;
+
+            for (let i = 0; i < pos.count; i++) {
+                let x = pos.getX(i);
+                let y = pos.getY(i);
+                let z = pos.getZ(i);
+
+                // Smussatura morbida sugli spigoli longitudinali e sulle teste
+                const dy = Math.max(0, Math.abs(y) - (halfH - bevel));
+                const dz = Math.max(0, Math.abs(z) - (halfT - bevel));
+                const dx = Math.max(0, Math.abs(x) - (halfL - bevel));
+                const d = Math.hypot(dx, dy, dz);
+                if (d > 0.0001) {
+                    const scale = bevel / d;
+                    if (dx > 0) x = Math.sign(x) * ((halfL - bevel) + dx * scale);
+                    if (dy > 0) y = Math.sign(y) * ((halfH - bevel) + dy * scale);
+                    if (dz > 0) z = Math.sign(z) * ((halfT - bevel) + dz * scale);
+                }
+
+                // Curva organica leggera lungo la campata
+                const u = x / halfL; // -1 .. +1
+                const arch = (1.0 - u * u);
+                y += arch * bowY;
+                z += arch * bowZ;
+
+                pos.setXYZ(i, x, y, z);
+            }
+            geo.computeVertexNormals();
+            return geo;
+        }
+
+        // Coppia di bulloni a testa bombata (carriage bolts) + rondelle quadrate 3D
+        function createBoltAssemblyGeometry() {
+            const parts = [];
+            [-0.036, 0.036].forEach((offsetY) => {
+                // Rondella quadrata smussata
+                const washer = new RoundedBoxGeometry(0.028, 0.028, 0.006, 2, 0.0015);
+                washer.translate(0, offsetY, 0.003);
+                parts.push(washer.toNonIndexed());
+                washer.dispose();
+
+                // Testa bombata del bullone (carriage bolt dome)
+                const dome = new THREE.SphereGeometry(0.0105, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5);
+                dome.rotateX(Math.PI * 0.5);
+                dome.scale(1, 1, 0.65);
+                dome.translate(0, offsetY, 0.006);
+                parts.push(dome.toNonIndexed());
+                dome.dispose();
+            });
+            const merged = BufferGeometryUtils.mergeGeometries(parts, false);
+            parts.forEach((p) => p.dispose());
+            merged.computeVertexNormals();
+            return merged;
+        }
+
+        // Trave spaccata triangolare/irregolare per la staccionata Split-Rail
+        function createSplitCedarRailGeometry(length, radius, seed) {
+            const rand = createPRNG(seed);
+            const segsX = 18;
+            const profilePts = 6;
+
+            const baseProfile = [
+                new THREE.Vector2(-radius * 0.58, 0),
+                new THREE.Vector2(0.0, radius * 0.62),
+                new THREE.Vector2(radius * 0.50, radius * 0.45),
+                new THREE.Vector2(radius * 0.64, 0.0),
+                new THREE.Vector2(radius * 0.50, -radius * 0.45),
+                new THREE.Vector2(0.0, -radius * 0.62)
+            ];
+
+            const positions = [];
+            const uvs = [];
+            const colors = [];
+            const indices = [];
+
+            const bowY = (rand() - 0.35) * 0.042;
+            const bowZ = (rand() - 0.5) * 0.052;
+            const twistTotal = (rand() - 0.5) * 0.22;
+
+            const colOuter = new THREE.Color(0xd8d4cc); // Esterno sbiancato dal sole
+            const colHeart = new THREE.Color(0xe6be8a); // Durame interno ambrato
+            const tmp = new THREE.Color();
+
+            for (let ix = 0; ix <= segsX; ix++) {
+                const u = ix / segsX;
+                const x = (u - 0.5) * length;
+                const arch = Math.sin(u * Math.PI);
+                const offsetY = arch * bowY;
+                const offsetZ = arch * bowZ;
+                const twist = (u - 0.5) * twistTotal;
+                const cosTw = Math.cos(twist);
+                const sinTw = Math.sin(twist);
+                const endTaper = (u < 0.10 || u > 0.90) ? 0.85 : 1.0;
+
+                for (let ip = 0; ip <= profilePts; ip++) {
+                    const pIdx = ip % profilePts;
+                    const bp = baseProfile[pIdx];
+                    const gnarl = 1.0 + 0.09 * Math.sin(u * 15.0 + pIdx * 2.1) + 0.05 * Math.cos(u * 27.0 - pIdx);
+
+                    const rawY = bp.x * endTaper * gnarl;
+                    const rawZ = bp.y * endTaper * gnarl;
+
+                    const rotY = rawY * cosTw - rawZ * sinTw;
+                    const rotZ = rawY * sinTw + rawZ * cosTw;
+
+                    positions.push(x, rotY + offsetY, rotZ + offsetZ);
+                    uvs.push(u * 2.4, ip / profilePts);
+
+                    if (pIdx === 0 || pIdx === 1 || pIdx === 5) tmp.copy(colHeart);
+                    else tmp.copy(colOuter);
+                    colors.push(tmp.r, tmp.g, tmp.b);
+                }
+            }
+
+            const stride = profilePts + 1;
+            for (let ix = 0; ix < segsX; ix++) {
+                for (let ip = 0; ip < profilePts; ip++) {
+                    const a = ix * stride + ip;
+                    const b = (ix + 1) * stride + ip;
+                    const c = (ix + 1) * stride + (ip + 1);
+                    const d = ix * stride + (ip + 1);
+                    indices.push(a, b, d, b, c, d);
+                }
+            }
+
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+            geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            geo.setIndex(indices);
+            const nonIdx = geo.toNonIndexed();
+            geo.dispose();
+            nonIdx.computeVertexNormals();
+            return nonIdx;
+        }
+
+        // =====================================================================
+        // 4. VIEW 1: STACCIONATA RANCH CONTINUA A 5 CAMPATE AD ANGOLO
+        //    100% IN LEGNO, ZERO CANCELLI ('Fence_Continuous_PostAndRail')
+        // =====================================================================
+        function buildContinuousPostAndRailFence(woodMat, endGrainMat, steelMat, soilMoundMat) {
+            const group = new THREE.Group();
+            group.name = 'Fence_Continuous_PostAndRail';
+
+            const rand = createPRNG(1948);
+            const boltPairGeo = createBoltAssemblyGeometry();
+            const postW = 0.15;
+            const railHeights = [0.38, 0.78, 1.18];
+
+            // 6 pali che formano 5 campate continue (~2.45m ciascuna) con una curva morbida
+            // a gomito sul campo (nessun cancello, continuità totale!)
+            const postPoints = [
+                new THREE.Vector3(-4.65, 0,  1.25),
+                new THREE.Vector3(-2.35, 0,  0.42),
+                new THREE.Vector3(-0.05, 0, -0.41),
+                new THREE.Vector3( 2.38, 0, -0.58),
+                new THREE.Vector3( 4.68, 0,  0.25),
+                new THREE.Vector3( 6.85, 0,  1.15)
+            ];
+
+            // Centra l'intera staccionata attorno all'origine del diorama
+            const centerOffset = new THREE.Vector3(-1.10, 0, -0.35);
+            postPoints.forEach((p) => p.add(centerOffset));
+
+            // Crea i 6 pali con leggera variazione organica di inclinazione (±1.2°)
+            postPoints.forEach((pt, idx) => {
+                const post = createSculptedRanchPost(woodMat, endGrainMat, soilMoundMat, {
+                    width: postW,
+                    height: 1.35 + (rand() - 0.5) * 0.03,
+                    withMound: true
+                });
+                post.position.copy(pt);
+
+                // Orienta ogni palo secondo la bisettrice dell'angolo della staccionata
+                const prev = postPoints[Math.max(0, idx - 1)];
+                const next = postPoints[Math.min(postPoints.length - 1, idx + 1)];
+                const tangent = new THREE.Vector3().subVectors(next, prev).normalize();
+                const yaw = Math.atan2(-tangent.z, tangent.x);
+
+                const maxTilt = THREE.MathUtils.degToRad(1.2);
+                post.rotation.set(
+                    (rand() - 0.5) * 2 * maxTilt,
+                    yaw,
+                    (rand() - 0.5) * 2 * maxTilt
+                );
+                post.name = `Fence_Post_${idx + 1}`;
+                group.add(post);
+            });
+
+            // Crea le 5 campate continue di 3 traverse ciascuna (15 tavole totali)
+            for (let b = 0; b < postPoints.length - 1; b++) {
+                const pA = postPoints[b];
+                const pB = postPoints[b + 1];
+                const dir = new THREE.Vector3().subVectors(pB, pA);
+                const span = dir.length();
+                const yaw = Math.atan2(-dir.z, dir.x);
+                const normal = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
+
+                // Giunto testa-a-testa sfalsato (staggered butt-joints) sulla faccia frontale dei pali
+                const railLen = span - 0.008;
+                const faceOffset = postW * 0.5 + 0.021;
+                const midPoint = new THREE.Vector3().addVectors(pA, pB).multiplyScalar(0.5)
+                    .addScaledVector(normal, faceOffset);
+
+                railHeights.forEach((ry, rIdx) => {
+                    const bowY = (0.008 + rand() * 0.008) * (rIdx === 1 ? -0.7 : 1.0);
+                    const bowZ = (rand() - 0.5) * 0.008;
+                    const railGeo = createSculptedRailGeometry(railLen, 0.145, 0.042, bowY, bowZ);
+
+                    const rail = new THREE.Mesh(railGeo, woodMat);
+                    rail.position.set(midPoint.x, ry, midPoint.z);
+                    rail.rotation.y = yaw;
+                    rail.castShadow = true;
+                    rail.receiveShadow = true;
+                    rail.name = `Fence_Bay${b + 1}_Rail${rIdx + 1}`;
+                    group.add(rail);
+
+                    // Coppie di bulloni a testa bombata + rondelle quadrate su entrambe le estremità
+                    [-1, 1].forEach((endSign) => {
+                        const bolt = new THREE.Mesh(boltPairGeo, steelMat);
+                        const localX = endSign * (span * 0.5 - 0.036);
+                        const cosY = Math.cos(yaw);
+                        const sinY = Math.sin(yaw);
+                        bolt.position.set(
+                            midPoint.x + localX * cosY + 0.021 * sinY,
+                            ry,
+                            midPoint.z - localX * sinY + 0.021 * cosY
+                        );
+                        bolt.rotation.y = yaw;
+                        bolt.castShadow = true;
+                        group.add(bolt);
+                    });
+                });
+            }
+
+            return { group, postPoints };
+        }
+
+        // =====================================================================
+        // 5. VIEW 2: MODULO SINGOLO GAME-READY CENTRATO A (0, 0, 0)
+        //    Campata esatta da 2.50m pronta per lo snapping/istanziamento nel gioco
+        // =====================================================================
+        function buildModularSingleBay(woodMat, endGrainMat, steelMat, soilMoundMat) {
+            const group = new THREE.Group();
+            group.name = 'Fence_Modular_Bay_250cm';
+
+            const span = 2.50;
+            const postW = 0.15;
+            const railHeights = [0.38, 0.78, 1.18];
+            const boltPairGeo = createBoltAssemblyGeometry();
+
+            const posts = [
+                new THREE.Vector3(-span * 0.5, 0, 0),
+                new THREE.Vector3( span * 0.5, 0, 0)
+            ];
+
+            posts.forEach((pt, idx) => {
+                const post = createSculptedRanchPost(woodMat, endGrainMat, soilMoundMat, {
+                    width: postW,
+                    height: 1.36,
+                    withMound: true
+                });
+                post.position.copy(pt);
+                post.name = idx === 0 ? 'Modular_Post_Left' : 'Modular_Post_Right';
+                group.add(post);
+            });
+
+            const railGeo = createSculptedRailGeometry(span + 0.12, 0.145, 0.042, 0.009, 0.004);
+            railHeights.forEach((ry, idx) => {
+                const rail = new THREE.Mesh(railGeo, woodMat);
+                rail.position.set(0, ry, postW * 0.5 + 0.021);
+                rail.castShadow = true;
+                rail.receiveShadow = true;
+                rail.name = `Modular_Rail_${idx + 1}`;
+                group.add(rail);
+
+                [-span * 0.5, span * 0.5].forEach((bx) => {
+                    const bolt = new THREE.Mesh(boltPairGeo, steelMat);
+                    bolt.position.set(bx, ry, postW * 0.5 + 0.042);
+                    bolt.castShadow = true;
+                    group.add(bolt);
+                });
+            });
+
+            return { group, postPoints: posts };
+        }
+
+        // =====================================================================
+        // 6. VIEW 3: STACCIONATA RUSTICA SPLIT-RAIL IN CEDRO SPACCATO
+        //    Continua, senza cancelli ('Fence_Rustic_SplitRail')
+        // =====================================================================
+        function buildRusticSplitRailFence(splitWoodMat, endGrainMat, soilMoundMat) {
+            const group = new THREE.Group();
+            group.name = 'Fence_Rustic_SplitRail';
+
+            const rand = createPRNG(8832);
+            const postPoints = [
+                new THREE.Vector3(-3.60, 0, -0.18),
+                new THREE.Vector3(-1.20, 0,  0.18),
+                new THREE.Vector3( 1.20, 0, -0.18),
+                new THREE.Vector3( 3.60, 0,  0.18)
+            ];
+
+            postPoints.forEach((pt, idx) => {
+                const post = createSculptedRanchPost(splitWoodMat, endGrainMat, soilMoundMat, {
+                    width: 0.16,
+                    height: 1.32,
+                    withMound: true
+                });
+                post.position.copy(pt);
+                const maxTilt = THREE.MathUtils.degToRad(1.5);
+                post.rotation.set(
+                    (rand() - 0.5) * 2 * maxTilt,
+                    (rand() - 0.5) * 0.16,
+                    (rand() - 0.5) * 2 * maxTilt
+                );
+                post.name = `SplitRail_Post_${idx + 1}`;
+                group.add(post);
+            });
+
+            const railLevels = [0.35, 0.74, 1.13];
+            for (let bay = 0; bay < postPoints.length - 1; bay++) {
+                const pA = postPoints[bay];
+                const pB = postPoints[bay + 1];
+                const dx = pB.x - pA.x;
+                const dz = pB.z - pA.z;
+                const span = Math.hypot(dx, dz) + 0.36;
+                const mx = (pA.x + pB.x) * 0.5;
+                const mz = (pA.z + pB.z) * 0.5;
+                const yaw = -Math.atan2(dz, dx);
+
+                railLevels.forEach((ry, lvlIdx) => {
+                    const timberGeo = createSplitCedarRailGeometry(span, 0.088, 4000 + bay * 31 + lvlIdx * 13);
+                    const timber = new THREE.Mesh(timberGeo, splitWoodMat);
+                    const sideOffset = (bay % 2 === 0 ? 1 : -1) * 0.06;
+                    timber.position.set(mx, ry + (rand() - 0.5) * 0.02, mz + sideOffset);
+                    timber.rotation.set(
+                        (rand() - 0.5) * 0.32,
+                        yaw,
+                        (rand() - 0.5) * 0.025
+                    );
+                    timber.castShadow = true;
+                    timber.receiveShadow = true;
+                    group.add(timber);
+
+                    // Teste tagliate con anelli di accrescimento
+                    [-span * 0.495, span * 0.495].forEach((endX) => {
+                        const cap = new THREE.Mesh(new THREE.CircleGeometry(0.068, 7), endGrainMat);
+                        cap.position.set(endX, 0, 0);
+                        cap.rotation.y = endX > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+                        timber.add(cap);
+                    });
+                });
+            }
+
+            return { group, postPoints };
+        }
+
+        // =====================================================================
+        // 7. BASE DIORAMA STUDIO SMUSSATA + CIUFFI D'ERBA 3D (INSTANCED MESH)
+        // =====================================================================
+        const windUniforms = {
+            uTime: { value: 0 },
+            uWindStrength: { value: 0.16 }
+        };
+
+        function createFieldDioramaPlinth(radius, height, groundMat) {
+            const geo = new THREE.CylinderGeometry(radius, radius * 0.96, height, 96, 3);
+            const pos = geo.attributes.position;
+            const uv = geo.attributes.uv;
+
+            for (let i = 0; i < pos.count; i++) {
+                let x = pos.getX(i);
+                let y = pos.getY(i);
+                let z = pos.getZ(i);
+                const r = Math.hypot(x, z);
+                const ang = Math.atan2(z, x);
+
+                const organic = 1.0 + 0.014 * Math.sin(ang * 5.0) + 0.010 * Math.cos(ang * 9.0);
+                x *= organic;
+                z *= organic;
+
+                if (y > 0) {
+                    const edge = THREE.MathUtils.clamp((radius - r) / (radius * 0.09), 0, 1);
+                    const bevel = Math.pow(edge, 0.55);
+                    const micro = (Math.sin(x * 1.1) * Math.cos(z * 1.1)) * 0.014 * bevel;
+                    y = (height * 0.5) * (0.72 + 0.28 * bevel) + micro;
+                    uv.setXY(i, 0.5 + x / (radius * 2.02), 0.5 + z / (radius * 2.02));
+                }
+                pos.setXYZ(i, x, y, z);
+            }
+            geo.translate(0, -height * 0.5, 0);
+            geo.computeVertexNormals();
+
+            const disc = new THREE.Mesh(geo, groundMat);
+            disc.receiveShadow = true;
+            disc.castShadow = true;
+            disc.name = 'Field_Diorama_Plinth';
+            return disc;
+        }
+
+        function createPostGrassTufts(postPoints, radius, tuftCount = 620) {
+            const rand = createPRNG(9211);
+            const blades = [];
+            for (let b = 0; b < 5; b++) {
+                const a = (b / 5) * Math.PI * 2 + rand() * 0.6;
+                const h = 0.16 + rand() * 0.18;
+                const g = new THREE.ConeGeometry(0.013, h, 3, 1);
+                g.translate(0, h * 0.5, 0);
+                g.rotateX(0.14 + rand() * 0.20);
+                g.rotateY(a);
+                const nonIdx = g.toNonIndexed();
+                g.dispose();
+                blades.push(nonIdx);
+            }
+            const tuftGeo = BufferGeometryUtils.mergeGeometries(blades, false);
+            blades.forEach((g) => g.dispose());
+
+            const grassMat = new THREE.MeshStandardMaterial({
+                color: 0x628634,
+                roughness: 0.84,
+                metalness: 0.02
+            });
+
+            grassMat.onBeforeCompile = (shader) => {
+                shader.uniforms.uTime = windUniforms.uTime;
+                shader.uniforms.uWindStrength = windUniforms.uWindStrength;
+                shader.vertexShader = shader.vertexShader.replace(
+                    '#include <common>',
+                    `#include <common>
+                    uniform float uTime;
+                    uniform float uWindStrength;`
+                );
+                shader.vertexShader = shader.vertexShader.replace(
+                    '#include <begin_vertex>',
+                    `#include <begin_vertex>
+                    float bend = pow(max(0.0, transformed.y) * 3.2, 1.6);
+                    #ifdef USE_INSTANCING
+                        vec3 wp = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+                    #else
+                        vec3 wp = vec3(0.0);
+                    #endif
+                    transformed.x += sin(uTime * 2.4 + wp.x * 2.0 + wp.z * 1.5) * uWindStrength * bend;
+                    transformed.z += cos(uTime * 2.0 + wp.z * 2.2) * uWindStrength * 0.6 * bend;`
+                );
+            };
+
+            const instGrass = new THREE.InstancedMesh(tuftGeo, grassMat, tuftCount);
+            instGrass.receiveShadow = true;
+            instGrass.name = 'Fence_Post_Grass_Tufts';
+
+            const dummy = new THREE.Object3D();
+            const gCol = new THREE.Color();
+
+            for (let i = 0; i < tuftCount; i++) {
+                let gx, gz;
+                if (i < tuftCount * 0.72 && postPoints.length > 0) {
+                    const anchor = postPoints[i % postPoints.length];
+                    const r = 0.09 + Math.sqrt(rand()) * 0.36;
+                    const a = rand() * Math.PI * 2;
+                    gx = anchor.x + Math.cos(a) * r;
+                    gz = anchor.z + Math.sin(a) * r;
+                } else {
+                    const r = Math.sqrt(rand()) * (radius * 0.90);
+                    const a = rand() * Math.PI * 2;
+                    gx = Math.cos(a) * r;
+                    gz = Math.sin(a) * r;
+                }
+
+                dummy.position.set(gx, -0.004, gz);
+                dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+                const s = 0.72 + rand() * 0.92;
+                dummy.scale.set(s, s * (0.8 + rand() * 0.65), s);
+                dummy.updateMatrix();
+                instGrass.setMatrixAt(i, dummy.matrix);
+
+                gCol.setHSL(0.23 + (rand() - 0.5) * 0.05, 0.44 + rand() * 0.16, 0.30 + rand() * 0.14);
+                instGrass.setColorAt(i, gCol);
+            }
+            instGrass.instanceMatrix.needsUpdate = true;
+            if (instGrass.instanceColor) instGrass.instanceColor.needsUpdate = true;
+            return instGrass;
+        }
+
+        // =====================================================================
+        // 8. SETUP SCENA STUDIO 360° PURO (ZERO UI, CYCLORAMA FOTOGRAFICO)
+        // =====================================================================
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xcfd4dc);
+        scene.fog = new THREE.Fog(0xcfd4dc, 20, 56);
+
+        const defaultCamPos = new THREE.Vector3(6.8, 3.1, 8.2);
+        const defaultCamTarget = new THREE.Vector3(0, 0.68, 0);
+
+        const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.05, 150);
+        camera.position.copy(defaultCamPos);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.05;
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        document.body.appendChild(renderer.domElement);
+
+        // Riflessi ambientali da studio fotografico (RoomEnvironment)
+        const pmremGenerator = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+        pmremGenerator.dispose();
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.enablePan = true;
+        controls.minPolarAngle = 0.08;
+        controls.maxPolarAngle = Math.PI / 2 - 0.03;
+        controls.minDistance = 1.5;
+        controls.maxDistance = 18.0;
+        controls.target.copy(defaultCamTarget);
+        controls.update();
+
+        // --- ILLUMINAZIONE DA STUDIO ---
+        const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x7b8570, 0.85);
+        scene.add(hemiLight);
+
+        const keyLight = new THREE.DirectionalLight(0xfff5e4, 2.55);
+        keyLight.position.set(9.0, 12.0, 9.5);
+        keyLight.castShadow = true;
+        keyLight.shadow.mapSize.set(2048, 2048);
+        keyLight.shadow.camera.near = 1;
+        keyLight.shadow.camera.far = 36;
+        keyLight.shadow.camera.left = -7.2;
+        keyLight.shadow.camera.right = 7.2;
+        keyLight.shadow.camera.top = 7.2;
+        keyLight.shadow.camera.bottom = -7.2;
+        keyLight.shadow.bias = -0.0004;
+        keyLight.shadow.radius = 3.0;
+        scene.add(keyLight);
+
+        const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.90);
+        fillLight.position.set(-9.5, 5.5, 4.5);
+        scene.add(fillLight);
+
+        // Rim light calda posteriore per risaltare le fibre del legno e i cappelli dei pali
+        const rimLight = new THREE.DirectionalLight(0xfff0d6, 1.50);
+        rimLight.position.set(-5.5, 6.8, -10.0);
+        scene.add(rimLight);
+
+        const cycloramaFloor = new THREE.Mesh(
+            new THREE.PlaneGeometry(150, 150),
+            new THREE.MeshStandardMaterial({
+                color: 0xcfd4dc,
+                roughness: 0.92,
+                metalness: 0.01
+            })
+        );
+        cycloramaFloor.rotation.x = -Math.PI / 2;
+        cycloramaFloor.position.y = -0.24;
+        cycloramaFloor.receiveShadow = true;
+        scene.add(cycloramaFloor);
+
+        // =====================================================================
+        // 9. ISTANZIAZIONE MATERIALI PBR & COSTRUZIONE DELLE 3 VARIANTI IN LEGNO
+        // =====================================================================
+        const oakWoodTex = createWeatheredWoodTextures({
+            seed: 3101,
+            baseHue: 28,
+            baseSat: 32,
+            baseLight: 36,
+            verticalGrain: true,
+            dampBottom: true,
+            sunBleach: true
+        });
+        const oakWoodMat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            map: oakWoodTex.map,
+            bumpMap: oakWoodTex.bumpMap,
+            bumpScale: 0.026,
+            roughnessMap: oakWoodTex.roughnessMap,
+            roughness: 0.86,
+            metalness: 0.02
+        });
+
+        const splitWoodTex = createWeatheredWoodTextures({
+            seed: 7742,
+            baseHue: 34,
+            baseSat: 16,
+            baseLight: 46,
+            verticalGrain: false,
+            dampBottom: false,
+            sunBleach: true
+        });
+        const splitWoodMat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            map: splitWoodTex.map,
+            bumpMap: splitWoodTex.bumpMap,
+            bumpScale: 0.032,
+            roughnessMap: splitWoodTex.roughnessMap,
+            roughness: 0.88,
+            metalness: 0.02,
+            vertexColors: true
+        });
+
+        const endGrainTex = createEndGrainTextures();
+        const endGrainMat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            map: endGrainTex.map,
+            bumpMap: endGrainTex.bumpMap,
+            bumpScale: 0.022,
+            roughness: 0.84,
+            metalness: 0.02
+        });
+
+        const galvSteelTex = createGalvanizedSteelTextures();
+        const galvSteelMat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            map: galvSteelTex.map,
+            bumpMap: galvSteelTex.bumpMap,
+            bumpScale: 0.008,
+            roughnessMap: galvSteelTex.roughnessMap,
+            roughness: 0.34,
+            metalness: 0.88
+        });
+
+        const soilMoundMat = new THREE.MeshStandardMaterial({
+            color: 0x4c3f30,
+            roughness: 0.96,
+            metalness: 0.0
+        });
+
+        const groundTex = createPastureGroundTextures();
+        const groundMat = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            map: groundTex.map,
+            bumpMap: groundTex.bumpMap,
+            bumpScale: 0.028,
+            roughness: 0.94,
+            metalness: 0.01
+        });
+
+        // Costruisci le 3 viste (100% staccionate in legno senza cancelli)
+        const continuousFence = buildContinuousPostAndRailFence(oakWoodMat, endGrainMat, galvSteelMat, soilMoundMat);
+        const modularFence = buildModularSingleBay(oakWoodMat, endGrainMat, galvSteelMat, soilMoundMat);
+        const splitRailFence = buildRusticSplitRailFence(splitWoodMat, endGrainMat, soilMoundMat);
+
+        // Contenitori scena per ciascuna vista con diorama dedicato
+        const plinthRadius = 5.65;
+        const plinthHeight = 0.24;
+
+        const view1Scene = new THREE.Group();
+        view1Scene.name = 'Showcase_Continuous_Fence';
+        view1Scene.add(createFieldDioramaPlinth(plinthRadius, plinthHeight, groundMat));
+        view1Scene.add(continuousFence.group);
+        const grass1 = createPostGrassTufts(continuousFence.postPoints, plinthRadius, 620);
+        view1Scene.add(grass1);
+        scene.add(view1Scene);
+
+        const view2Scene = new THREE.Group();
+        view2Scene.name = 'Showcase_Modular_Bay';
+        view2Scene.visible = false;
+        view2Scene.add(createFieldDioramaPlinth(2.65, plinthHeight, groundMat));
+        view2Scene.add(modularFence.group);
+        const grass2 = createPostGrassTufts(modularFence.postPoints, 2.65, 220);
+        view2Scene.add(grass2);
+        scene.add(view2Scene);
+
+        const view3Scene = new THREE.Group();
+        view3Scene.name = 'Showcase_SplitRail_Fence';
+        view3Scene.visible = false;
+        view3Scene.add(createFieldDioramaPlinth(4.65, plinthHeight, groundMat));
+        view3Scene.add(splitRailFence.group);
+        const grass3 = createPostGrassTufts(splitRailFence.postPoints, 4.65, 440);
+        view3Scene.add(grass3);
+        scene.add(view3Scene);
+
+        // =====================================================================
+        // 10. CONTROLLI SILENZIOSI DA TASTIERA (1, 2, 3, G, L, Space, R, E)
+        // =====================================================================
+        let activeMode = 1;
+        let autoTurntable = false;
+        let grassVisible = true;
+
+        const camGoal = {
+            active: false,
+            pos: new THREE.Vector3(),
+            target: new THREE.Vector3()
+        };
+
+        function setFenceMode(mode, instant = false) {
+            activeMode = mode;
+            view1Scene.visible = (mode === 1);
+            view2Scene.visible = (mode === 2);
+            view3Scene.visible = (mode === 3);
+
+            if (mode === 1) {
+                camGoal.pos.set(6.8, 3.1, 8.2);
+                camGoal.target.set(0, 0.68, 0);
+            } else if (mode === 2) {
+                camGoal.pos.set(2.8, 1.45, 3.4);
+                camGoal.target.set(0, 0.68, 0);
+            } else if (mode === 3) {
+                camGoal.pos.set(4.8, 2.15, 5.8);
+                camGoal.target.set(0, 0.65, 0);
+            }
+
+            if (instant) {
+                camera.position.copy(camGoal.pos);
+                controls.target.copy(camGoal.target);
+                controls.update();
+                camGoal.active = false;
+            } else {
+                camGoal.active = true;
+            }
+        }
+
+        const lightPresets = [
+            {
+                // Studio Neutral (default)
+                bg: 0xcfd4dc,
+                keyColor: 0xfff5e4, keyInt: 2.55, keyPos: [9.0, 12.0, 9.5],
+                fillColor: 0xdbeafe, fillInt: 0.90,
+                rimColor: 0xfff0d6, rimInt: 1.50,
+                hemiSky: 0xf8fafc, hemiGround: 0x7b8570, hemiInt: 0.85,
+                exposure: 1.05
+            },
+            {
+                // Golden Hour Pasture
+                bg: 0xdcd1c1,
+                keyColor: 0xffc370, keyInt: 2.95, keyPos: [12.0, 5.5, 8.5],
+                fillColor: 0xc7d2fe, fillInt: 0.72,
+                rimColor: 0xffa640, rimInt: 2.10,
+                hemiSky: 0xffedd5, hemiGround: 0x5c523c, hemiInt: 0.80,
+                exposure: 1.08
+            },
+            {
+                // High Noon Sun
+                bg: 0xdbe2ec,
+                keyColor: 0xfffdf8, keyInt: 3.15, keyPos: [4.5, 16.0, 6.0],
+                fillColor: 0xe0f2fe, fillInt: 1.08,
+                rimColor: 0xffffff, rimInt: 1.25,
+                hemiSky: 0xe0f2fe, hemiGround: 0x8a9a7a, hemiInt: 0.96,
+                exposure: 1.06
+            }
+        ];
+        let lightIdx = 0;
+
+        function applyLightingPreset(idx) {
+            const p = lightPresets[idx];
+            scene.background.setHex(p.bg);
+            scene.fog.color.setHex(p.bg);
+            cycloramaFloor.material.color.setHex(p.bg);
+
+            keyLight.color.setHex(p.keyColor);
+            keyLight.intensity = p.keyInt;
+            keyLight.position.set(...p.keyPos);
+
+            fillLight.color.setHex(p.fillColor);
+            fillLight.intensity = p.fillInt;
+
+            rimLight.color.setHex(p.rimColor);
+            rimLight.intensity = p.rimInt;
+
+            hemiLight.color.setHex(p.hemiSky);
+            hemiLight.groundColor.setHex(p.hemiGround);
+            hemiLight.intensity = p.hemiInt;
+
+            renderer.toneMappingExposure = p.exposure;
+        }
+
+        function exportActiveFenceGLB() {
+            const exporter = new GLTFExporter();
+            const targetObj = activeMode === 1
+                ? continuousFence.group
+                : (activeMode === 2 ? modularFence.group : splitRailFence.group);
+
+            exporter.parse(
+                targetObj,
+                (result) => {
+                    const blob = new Blob([result], { type: 'model/gltf-binary' });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = 'wooden_fence_3d.glb';
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                },
+                (err) => {
+                    console.error('Errore esportazione GLB:', err);
+                },
+                { binary: true }
+            );
+        }
+
+        controls.addEventListener('start', () => {
+            camGoal.active = false;
+        });
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                autoTurntable = !autoTurntable;
+                return;
+            }
+            const k = e.key.toLowerCase();
+            if (k === '1') setFenceMode(1);
+            else if (k === '2') setFenceMode(2);
+            else if (k === '3') setFenceMode(3);
+            else if (k === 'g') {
+                grassVisible = !grassVisible;
+                grass1.visible = grassVisible;
+                grass2.visible = grassVisible;
+                grass3.visible = grassVisible;
+            } else if (k === 'l') {
+                lightIdx = (lightIdx + 1) % lightPresets.length;
+                applyLightingPreset(lightIdx);
+            } else if (k === 'r') {
+                setFenceMode(activeMode, false);
+            } else if (k === 'e') {
+                exportActiveFenceGLB();
+            }
+        });
+
+        // =====================================================================
+        // 11. LOOP DI RENDERING 60FPS
+        // =====================================================================
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = Math.min(clock.getDelta(), 0.05);
+            windUniforms.uTime.value += dt;
+
+            if (autoTurntable) {
+                const activeGroup = activeMode === 1 ? view1Scene : (activeMode === 2 ? view2Scene : view3Scene);
+                activeGroup.rotation.y += dt * 0.25;
+            }
+
+            if (camGoal.active) {
+                camera.position.lerp(camGoal.pos, Math.min(1, dt * 5.5));
+                controls.target.lerp(camGoal.target, Math.min(1, dt * 5.5));
+                if (camera.position.distanceTo(camGoal.pos) < 0.015) {
+                    camGoal.active = false;
+                }
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        window.onload = function () {
+            animate();
+        };
+    </script>
+</body>
+</html>

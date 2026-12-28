@@ -1,0 +1,1246 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Balla di Fieno 3D — Vista Studio 360°</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background-color: #cfd4dc;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            outline: none;
+            touch-action: none;
+        }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+        import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+        import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+        import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
+
+        // =====================================================================
+        // 1. PRNG DETERMINISTICO & FUNZIONI DI RUMORE ORGANICO 3D
+        // =====================================================================
+        function createPRNG(seed) {
+            let s = seed >>> 0;
+            return function () {
+                s = (s + 0x6D2B79F5) >>> 0;
+                let t = Math.imul(s ^ (s >>> 15), 1 | s);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+
+        function fbm3D(x, y, z) {
+            let v = 0;
+            v += 0.52 * Math.sin(x * 4.3 + y * 3.1 + z * 2.7);
+            v += 0.28 * Math.cos(x * 9.1 - y * 7.4 + z * 6.2);
+            v += 0.14 * Math.sin(x * 17.3 + y * 15.8 - z * 14.1);
+            v += 0.06 * Math.cos(x * 31.0 - y * 27.5 + z * 29.2);
+            return v;
+        }
+
+        // =====================================================================
+        // 2. TEXTURE PBR PROCEDURALI 2048x2048 (ALBEDO, BUMP/NORMAL, ROUGHNESS)
+        //    Paglia intrecciata circonferenzialmente + spirale sulle facce piane
+        // =====================================================================
+        function createHayPBRTextures() {
+            const size = 2048;
+
+            const albedoCanvas = document.createElement('canvas');
+            albedoCanvas.width = size;
+            albedoCanvas.height = size;
+            const actx = albedoCanvas.getContext('2d');
+
+            const bumpCanvas = document.createElement('canvas');
+            bumpCanvas.width = size;
+            bumpCanvas.height = size;
+            const bctx = bumpCanvas.getContext('2d');
+
+            const roughCanvas = document.createElement('canvas');
+            roughCanvas.width = size;
+            roughCanvas.height = size;
+            const rctx = roughCanvas.getContext('2d');
+
+            // Sfondo base ombroso (fessure profonde tra gli steli compressi)
+            actx.fillStyle = '#5c4522';
+            actx.fillRect(0, 0, size, size);
+
+            bctx.fillStyle = '#262626';
+            bctx.fillRect(0, 0, size, size);
+
+            rctx.fillStyle = '#ececec';
+            rctx.fillRect(0, 0, size, size);
+
+            const rand = createPRNG(42077);
+
+            // Palette botanica realistica del fieno essiccato al sole
+            const strawPalette = [
+                { h: 43, s: 68, l: 64 }, // Oro miele
+                { h: 46, s: 58, l: 74 }, // Biondo paglia sbiancato dal sole
+                { h: 38, s: 62, l: 52 }, // Ocra caldo
+                { h: 49, s: 44, l: 68 }, // Crema secco
+                { h: 56, s: 32, l: 48 }, // Salvia-oliva essiccato
+                { h: 34, s: 55, l: 40 }  // Ombra paglia interna
+            ];
+
+            // Helper per disegnare uno stelo con tiling seamless (avvolgimento sui bordi)
+            function drawWrappedStraw(x, y, len, thick, angle, col, bumpVal, roughVal) {
+                const dx = Math.cos(angle) * len;
+                const dy = Math.sin(angle) * len;
+                const ctrlX = x + dx * 0.5 + (rand() - 0.5) * len * 0.16;
+                const ctrlY = y + dy * 0.5 + (rand() - 0.5) * len * 0.16;
+
+                const offsets = [
+                    [0, 0],
+                    [-size, 0], [size, 0],
+                    [0, -size], [0, size],
+                    [-size, -size], [size, size],
+                    [-size, size], [size, -size]
+                ];
+
+                for (let o = 0; o < offsets.length; o++) {
+                    const ox = offsets[o][0];
+                    const oy = offsets[o][1];
+                    const sx = x + ox;
+                    const sy = y + oy;
+                    if (sx + len < -60 || sx - len > size + 60 || sy + len < -60 || sy - len > size + 60) continue;
+
+                    // Albedo stelo + micro-riflesso centrale
+                    actx.strokeStyle = col;
+                    actx.lineWidth = thick;
+                    actx.lineCap = 'round';
+                    actx.beginPath();
+                    actx.moveTo(sx, sy);
+                    actx.quadraticCurveTo(ctrlX + ox, ctrlY + oy, sx + dx, sy + dy);
+                    actx.stroke();
+
+                    // Bump map (stelo in rilievo)
+                    bctx.strokeStyle = bumpVal;
+                    bctx.lineWidth = thick * 0.92;
+                    bctx.lineCap = 'round';
+                    bctx.beginPath();
+                    bctx.moveTo(sx, sy);
+                    bctx.quadraticCurveTo(ctrlX + ox, ctrlY + oy, sx + dx, sy + dy);
+                    bctx.stroke();
+
+                    // Roughness map (steli più lisci/cerosi rispetto alle fessure opache)
+                    rctx.strokeStyle = roughVal;
+                    rctx.lineWidth = thick * 0.85;
+                    rctx.beginPath();
+                    rctx.moveTo(sx, sy);
+                    rctx.quadraticCurveTo(ctrlX + ox, ctrlY + oy, sx + dx, sy + dy);
+                    rctx.stroke();
+                }
+            }
+
+            // 1. Strati di base incrociati (steli orizzontali avvolti + diagonali intrecciati)
+            const totalStraws = 15500;
+            for (let i = 0; i < totalStraws; i++) {
+                const layer = i / totalStraws; // 0 = fondo scuro, 1 = superficie illuminata
+                const x = rand() * size;
+                const y = rand() * size;
+                const len = 34 + rand() * 88;
+                const thick = 1.6 + rand() * 3.4;
+
+                // Direzione prevalentemente circonferenziale (orizzontale UV) con intreccio naturale
+                const isCross = rand() < 0.24;
+                const angle = isCross
+                    ? (rand() - 0.5) * 1.15
+                    : (rand() - 0.5) * 0.34;
+
+                const p = strawPalette[Math.floor(rand() * strawPalette.length)];
+                const lightBoost = -14 + layer * 24 + (rand() - 0.5) * 10;
+                const l = Math.max(18, Math.min(86, p.l + lightBoost));
+                const col = `hsl(${p.h + (rand() - 0.5) * 6}, ${p.s}%, ${l}%)`;
+
+                const bLum = Math.floor(65 + layer * 175 + (rand() - 0.5) * 25);
+                const bumpVal = `rgb(${bLum},${bLum},${bLum})`;
+
+                const rLum = Math.floor(225 - layer * 75 + (rand() - 0.5) * 20);
+                const roughVal = `rgb(${rLum},${rLum},${rLum})`;
+
+                drawWrappedStraw(x, y, len, thick, angle, col, bumpVal, roughVal);
+            }
+
+            // 2. Micro-nodi, foglie essiccate e semi spezzati per dettaglio ravvicinato
+            for (let i = 0; i < 3600; i++) {
+                const x = rand() * size;
+                const y = rand() * size;
+                const r = 1.5 + rand() * 3.5;
+                const warm = rand() > 0.35;
+                actx.fillStyle = warm ? 'rgba(248, 224, 152, 0.45)' : 'rgba(72, 50, 22, 0.55)';
+                actx.beginPath();
+                actx.ellipse(x, y, r * 2.2, r * 0.85, rand() * Math.PI, 0, Math.PI * 2);
+                actx.fill();
+
+                bctx.fillStyle = warm ? 'rgba(235, 235, 235, 0.45)' : 'rgba(45, 45, 45, 0.45)';
+                bctx.beginPath();
+                bctx.ellipse(x, y, r * 2.2, r * 0.85, rand() * Math.PI, 0, Math.PI * 2);
+                bctx.fill();
+            }
+
+            const map = new THREE.CanvasTexture(albedoCanvas);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.wrapS = map.wrapT = THREE.RepeatWrapping;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+            bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+            bumpMap.anisotropy = 8;
+
+            const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+            roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+            roughnessMap.anisotropy = 8;
+
+            return { map, bumpMap, roughnessMap };
+        }
+
+        // Texture per le facce circolari con spirale concentrica di fieno arrotolato
+        function createSpiralEndCapTextures(baseTextures) {
+            const size = 2048;
+            const albedoCanvas = document.createElement('canvas');
+            albedoCanvas.width = size;
+            albedoCanvas.height = size;
+            const actx = albedoCanvas.getContext('2d');
+
+            const bumpCanvas = document.createElement('canvas');
+            bumpCanvas.width = size;
+            bumpCanvas.height = size;
+            const bctx = bumpCanvas.getContext('2d');
+
+            const roughCanvas = document.createElement('canvas');
+            roughCanvas.width = size;
+            roughCanvas.height = size;
+            const rctx = roughCanvas.getContext('2d');
+
+            actx.fillStyle = '#58411f';
+            actx.fillRect(0, 0, size, size);
+            bctx.fillStyle = '#252525';
+            bctx.fillRect(0, 0, size, size);
+            rctx.fillStyle = '#ebebeb';
+            rctx.fillRect(0, 0, size, size);
+
+            const cx = size * 0.5;
+            const cy = size * 0.5;
+            const maxR = size * 0.49;
+            const rand = createPRNG(91827);
+
+            const palette = [
+                { h: 43, s: 66, l: 64 },
+                { h: 47, s: 56, l: 74 },
+                { h: 38, s: 60, l: 52 },
+                { h: 52, s: 38, l: 56 }
+            ];
+
+            // Disegna migliaia di steli curvi disposti lungo una spirale d'Archimede
+            const turns = 11.5;
+            const totalStems = 16500;
+            for (let i = 0; i < totalStems; i++) {
+                const progress = i / totalStems;
+                const baseTheta = progress * turns * Math.PI * 2 + (rand() - 0.5) * 0.55;
+                const spiralR = (baseTheta / (turns * Math.PI * 2)) * maxR + (rand() - 0.5) * 34;
+                if (spiralR < 10 || spiralR > maxR) continue;
+
+                const px = cx + Math.cos(baseTheta) * spiralR;
+                const py = cy + Math.sin(baseTheta) * spiralR;
+
+                // Tangente alla spirale con deviazione naturale
+                const tangent = baseTheta + Math.PI * 0.5 + (rand() - 0.5) * 0.48;
+                const len = 26 + rand() * 68;
+                const thick = 1.6 + rand() * 3.1;
+
+                const p = palette[Math.floor(rand() * palette.length)];
+                // Crevices scure tra gli anelli della spirale
+                const ringCrevice = Math.sin((spiralR / maxR) * Math.PI * 22) * 8;
+                const l = Math.max(20, Math.min(85, p.l + ringCrevice + (rand() - 0.5) * 14));
+
+                actx.strokeStyle = `hsl(${p.h}, ${p.s}%, ${l}%)`;
+                actx.lineWidth = thick;
+                actx.lineCap = 'round';
+                actx.beginPath();
+                actx.moveTo(px - Math.cos(tangent) * len * 0.5, py - Math.sin(tangent) * len * 0.5);
+                actx.quadraticCurveTo(
+                    px + (rand() - 0.5) * 12,
+                    py + (rand() - 0.5) * 12,
+                    px + Math.cos(tangent) * len * 0.5,
+                    py + Math.sin(tangent) * len * 0.5
+                );
+                actx.stroke();
+
+                const bLum = Math.floor(110 + ringCrevice * 5 + rand() * 110);
+                bctx.strokeStyle = `rgb(${bLum},${bLum},${bLum})`;
+                bctx.lineWidth = thick * 0.9;
+                bctx.beginPath();
+                bctx.moveTo(px - Math.cos(tangent) * len * 0.5, py - Math.sin(tangent) * len * 0.5);
+                bctx.lineTo(px + Math.cos(tangent) * len * 0.5, py + Math.sin(tangent) * len * 0.5);
+                bctx.stroke();
+
+                const rLum = Math.floor(175 - ringCrevice * 2 + (rand() - 0.5) * 30);
+                rctx.strokeStyle = `rgb(${rLum},${rLum},${rLum})`;
+                rctx.lineWidth = thick * 0.85;
+                rctx.beginPath();
+                rctx.moveTo(px - Math.cos(tangent) * len * 0.5, py - Math.sin(tangent) * len * 0.5);
+                rctx.lineTo(px + Math.cos(tangent) * len * 0.5, py + Math.sin(tangent) * len * 0.5);
+                rctx.stroke();
+            }
+
+            const map = new THREE.CanvasTexture(albedoCanvas);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+            bumpMap.anisotropy = 8;
+
+            const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+            roughnessMap.anisotropy = 8;
+
+            return { map, bumpMap, roughnessMap };
+        }
+
+        // Texture corda ritorta (spago di sisal / terracotta)
+        function createTwineTextures() {
+            const w = 256, h = 64;
+            const c = document.createElement('canvas');
+            c.width = w; c.height = h;
+            const ctx = c.getContext('2d');
+
+            const b = document.createElement('canvas');
+            b.width = w; b.height = h;
+            const bctx = b.getContext('2d');
+
+            ctx.fillStyle = '#9c542b';
+            ctx.fillRect(0, 0, w, h);
+            bctx.fillStyle = '#707070';
+            bctx.fillRect(0, 0, w, h);
+
+            // Trefoli elicoidali dello spago
+            for (let x = -h; x < w + h; x += 14) {
+                ctx.strokeStyle = '#c47442';
+                ctx.lineWidth = 6;
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x + h, h);
+                ctx.stroke();
+
+                ctx.strokeStyle = '#6e3618';
+                ctx.lineWidth = 2.5;
+                ctx.beginPath();
+                ctx.moveTo(x + 7, 0);
+                ctx.lineTo(x + h + 7, h);
+                ctx.stroke();
+
+                bctx.strokeStyle = '#e5e5e5';
+                bctx.lineWidth = 6;
+                bctx.beginPath();
+                bctx.moveTo(x, 0);
+                bctx.lineTo(x + h, h);
+                bctx.stroke();
+            }
+
+            const map = new THREE.CanvasTexture(c);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.wrapS = map.wrapT = THREE.RepeatWrapping;
+            map.repeat.set(36, 1);
+
+            const bumpMap = new THREE.CanvasTexture(b);
+            bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+            bumpMap.repeat.set(36, 1);
+
+            return { map, bumpMap };
+        }
+
+        // Ombra di contatto morbida sul pavimento dello studio
+        function createContactShadowTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, 512, 512);
+
+            const grad = ctx.createRadialGradient(256, 256, 35, 256, 256, 235);
+            grad.addColorStop(0.0, 'rgba(20, 22, 28, 0.56)');
+            grad.addColorStop(0.48, 'rgba(20, 22, 28, 0.30)');
+            grad.addColorStop(0.78, 'rgba(20, 22, 28, 0.09)');
+            grad.addColorStop(1.0, 'rgba(20, 22, 28, 0.0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 512, 512);
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.needsUpdate = true;
+            return tex;
+        }
+
+        // =====================================================================
+        // 3. GEOMETRIE SCOLPITE DEGLI STELI E CIUFFI 3D SPORGENTI (INSTANCED)
+        // =====================================================================
+        function create3DStrawTuftGeometry() {
+            // Crea un piccolo ciuffo composto da 3 steli curvi/spezzati e nodi
+            // ancorato a (0,0,0) e diretto verso +Y con curvature naturali
+            const parts = [];
+            const rand = createPRNG(3319);
+
+            for (let s = 0; s < 3; s++) {
+                const spreadAngle = (s / 3) * Math.PI * 2 + rand() * 0.6;
+                const lean = 0.035 + rand() * 0.055;
+                const len = 0.14 + rand() * 0.11;
+                const bend = (rand() - 0.5) * 0.07;
+
+                const p0 = new THREE.Vector3(0, -0.015, 0);
+                const p1 = new THREE.Vector3(
+                    Math.cos(spreadAngle) * lean * 0.45,
+                    len * 0.52,
+                    Math.sin(spreadAngle) * lean * 0.45
+                );
+                const p2 = new THREE.Vector3(
+                    Math.cos(spreadAngle) * (lean + bend),
+                    len,
+                    Math.sin(spreadAngle) * (lean + bend)
+                );
+
+                const curve = new THREE.CatmullRomCurve3([p0, p1, p2]);
+                const tubeGeo = new THREE.TubeGeometry(curve, 6, 0.0034 - s * 0.0004, 4, false);
+                const nonIdx = tubeGeo.toNonIndexed();
+                tubeGeo.dispose();
+
+                // Gradiente colore vertice: base più scura (occlusa), punta biondo oro
+                const pos = nonIdx.attributes.position;
+                const colors = new Float32Array(pos.count * 3);
+                const cBase = new THREE.Color(0x8c6d36);
+                const cTip = new THREE.Color(0xfae094);
+                const tmp = new THREE.Color();
+
+                for (let i = 0; i < pos.count; i++) {
+                    const t = THREE.MathUtils.clamp(pos.getY(i) / len, 0, 1);
+                    tmp.copy(cBase).lerp(cTip, Math.pow(t, 0.75));
+                    colors[i * 3] = tmp.r;
+                    colors[i * 3 + 1] = tmp.g;
+                    colors[i * 3 + 2] = tmp.b;
+                }
+                nonIdx.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+                nonIdx.computeVertexNormals();
+                parts.push(nonIdx);
+            }
+
+            const merged = BufferGeometryUtils.mergeGeometries(parts, false);
+            parts.forEach((g) => g.dispose());
+            merged.computeVertexNormals();
+            return merged;
+        }
+
+        // =====================================================================
+        // 4. COSTRUTTORE MODELLO 1: ROTOBALLA CILINDRICA ('HayBale_Round')
+        //    ~1.50m diametro, ~1.25m lunghezza, spalle arrotondate, appiattimento
+        //    inferiore da peso, spirale sulle facce e 900+ ciuffi 3D
+        // =====================================================================
+        function createRoundHayBale(barrelMat, endCapMat, twineMat, tuftGeo, tuftMat) {
+            const baleGroup = new THREE.Group();
+            baleGroup.name = 'HayBale_Round';
+
+            const radius = 0.75;       // Diametro 1.50m
+            const halfLen = 0.625;     // Lunghezza 1.25m
+            const bevelR = 0.145;      // Raggio spalla arrotondata (nessun angolo vivo)
+            const flatBottomY = -radius + 0.045; // Leggero schiacciamento da peso a terra
+
+            // 1. Profilo Lathe ad alta risoluzione con spalle smussate e facce suddivise
+            // Asse di rivoluzione iniziale: Y (poi ruotato su X per coricare il cilindro lungo X)
+            const profile = [];
+            const capRings = 16;
+            const bevelSegs = 12;
+            const barrelSegs = 44;
+
+            const flatCapR = radius - bevelR;
+            const flatBarrelHalf = halfLen - bevelR;
+
+            // Centro faccia -Y fino al bordo smussato
+            for (let i = 0; i <= capRings; i++) {
+                const r = (i / capRings) * flatCapR;
+                profile.push(new THREE.Vector2(r, -halfLen));
+            }
+            // Spalla inferiore arrotondata
+            for (let i = 1; i <= bevelSegs; i++) {
+                const a = -Math.PI * 0.5 + (i / bevelSegs) * (Math.PI * 0.5);
+                const r = flatCapR + Math.cos(a) * bevelR;
+                const y = -flatBarrelHalf + Math.sin(a) * bevelR;
+                profile.push(new THREE.Vector2(r, y));
+            }
+            // Mantello cilindrico centrale
+            for (let i = 1; i < barrelSegs; i++) {
+                const t = i / barrelSegs;
+                const y = THREE.MathUtils.lerp(-flatBarrelHalf, flatBarrelHalf, t);
+                profile.push(new THREE.Vector2(radius, y));
+            }
+            // Spalla superiore arrotondata
+            for (let i = 0; i <= bevelSegs; i++) {
+                const a = (i / bevelSegs) * (Math.PI * 0.5);
+                const r = flatCapR + Math.cos(a) * bevelR;
+                const y = flatBarrelHalf + Math.sin(a) * bevelR;
+                profile.push(new THREE.Vector2(r, y));
+            }
+            // Faccia +Y dal bordo al centro
+            for (let i = capRings - 1; i >= 0; i--) {
+                const r = (i / capRings) * flatCapR;
+                profile.push(new THREE.Vector2(r, halfLen));
+            }
+
+            const radialSegs = 96;
+            const coreGeo = new THREE.LatheGeometry(profile, radialSegs);
+            // Ruota di -90° su Z in modo che l'asse del cilindro sia lungo X
+            coreGeo.rotateZ(-Math.PI / 2);
+
+            // 2. Deformazione organica + scanalature spirale sulle facce + appiattimento a terra
+            const twineXs = [-0.44, -0.22, 0.0, 0.22, 0.44];
+            const pos = coreGeo.attributes.position;
+            const uv = coreGeo.attributes.uv;
+            const colors = new Float32Array(pos.count * 3);
+
+            const colCrevice = new THREE.Color(0x9e7d42);
+            const colCrown = new THREE.Color(0xfff4d4);
+            const tmpCol = new THREE.Color();
+
+            const barrelIndices = [];
+            const capIndices = [];
+
+            // Separiamo indici del mantello da quelli delle facce circolari per materiali dédiés
+            const indexAttr = coreGeo.index;
+            for (let i = 0; i < indexAttr.count; i += 3) {
+                const ia = indexAttr.getX(i);
+                const ib = indexAttr.getX(i + 1);
+                const ic = indexAttr.getX(i + 2);
+                const avgX = (pos.getX(ia) + pos.getX(ib) + pos.getX(ic)) / 3;
+                if (Math.abs(avgX) > flatBarrelHalf + bevelR * 0.62) {
+                    capIndices.push(ia, ib, ic);
+                } else {
+                    barrelIndices.push(ia, ib, ic);
+                }
+            }
+
+            coreGeo.clearGroups();
+            const mergedIndices = [...barrelIndices, ...capIndices];
+            coreGeo.setIndex(mergedIndices);
+            coreGeo.addGroup(0, barrelIndices.length, 0);
+            coreGeo.addGroup(barrelIndices.length, capIndices.length, 1);
+
+            for (let i = 0; i < pos.count; i++) {
+                let x = pos.getX(i);
+                let y = pos.getY(i);
+                let z = pos.getZ(i);
+
+                const radialDist = Math.hypot(y, z);
+                const theta = Math.atan2(z, y);
+                const absX = Math.abs(x);
+
+                // Ondulazione organica 3D della balla pressata
+                const n = fbm3D(x * 1.4, y * 1.4, z * 1.4);
+                const disp = n * 0.022;
+
+                if (absX > flatBarrelHalf + bevelR * 0.55) {
+                    // Facce circolari: scanalature concentriche a spirale + rilievo organico
+                    const spiralPhase = radialDist * 42.0 + theta;
+                    const spiralGroove = Math.sin(spiralPhase) * 0.011 * THREE.MathUtils.clamp(radialDist / flatCapR, 0.15, 1.0);
+                    const signX = Math.sign(x) || 1;
+                    x += signX * (spiralGroove + disp * 0.65);
+
+                    // UV planari circolari per centrare la texture spirale sulle facce
+                    uv.setXY(i, 0.5 + (z / (radius * 2.02)), 0.5 + (y / (radius * 2.02)));
+
+                    const ao = THREE.MathUtils.clamp(0.55 + spiralGroove * 28.0 + n * 0.25, 0.35, 1.0);
+                    tmpCol.copy(colCrevice).lerp(colCrown, ao);
+                } else {
+                    // Mantello cilindrico: creste longitudinali + solchi per lo spago
+                    const radialNormY = radialDist > 0.0001 ? y / radialDist : 0;
+                    const radialNormZ = radialDist > 0.0001 ? z / radialDist : 0;
+
+                    let twineGroove = 0;
+                    for (let t = 0; t < twineXs.length; t++) {
+                        const dx = Math.abs(x - twineXs[t]);
+                        if (dx < 0.045) {
+                            twineGroove -= 0.014 * Math.cos((dx / 0.045) * Math.PI * 0.5);
+                        }
+                    }
+
+                    const newR = radialDist + disp + twineGroove;
+                    y = radialNormY * newR;
+                    z = radialNormZ * newR;
+
+                    // UV avvolti circonferenzialmente intorno al mantello
+                    const uCoord = ((theta + Math.PI) / (Math.PI * 2)) * 2.0;
+                    const vCoord = ((x + halfLen) / (halfLen * 2.0)) * 1.5;
+                    uv.setXY(i, uCoord, vCoord);
+
+                    const ao = THREE.MathUtils.clamp(0.62 + n * 0.35 + twineGroove * 18.0, 0.32, 1.0);
+                    tmpCol.copy(colCrevice).lerp(colCrown, ao);
+                }
+
+                // Schiacciamento morbido della base dovuta al peso della rotoballa sul terreno
+                if (y < flatBottomY + 0.09) {
+                    const blend = THREE.MathUtils.clamp((flatBottomY + 0.09 - y) / 0.14, 0, 1);
+                    const smoothBlend = blend * blend * (3 - 2 * blend);
+                    y = THREE.MathUtils.lerp(y, flatBottomY, smoothBlend * 0.88);
+                    // Leggero spanciamento laterale in basso
+                    z *= 1.0 + smoothBlend * 0.035;
+                }
+
+                pos.setXYZ(i, x, y, z);
+                colors[i * 3] = tmpCol.r;
+                colors[i * 3 + 1] = tmpCol.g;
+                colors[i * 3 + 2] = tmpCol.b;
+            }
+
+            coreGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            coreGeo.computeVertexNormals();
+
+            // Solleva il centro della balla in modo che la base appoggi esattamente a y = 0
+            const yOffset = -flatBottomY;
+            coreGeo.translate(0, yOffset, 0);
+
+            const coreMesh = new THREE.Mesh(coreGeo, [barrelMat, endCapMat]);
+            coreMesh.castShadow = true;
+            coreMesh.receiveShadow = true;
+            coreMesh.name = 'RoundBale_CoreMesh';
+            baleGroup.add(coreMesh);
+
+            // 3. Cinque anelli di spago di sisal incassati nei solchi
+            const twineGroup = new THREE.Group();
+            twineGroup.name = 'RoundBale_TwineLoops';
+            const twineRand = createPRNG(5512);
+
+            twineXs.forEach((tx, idx) => {
+                const pts = [];
+                const segs = 72;
+                for (let s = 0; s < segs; s++) {
+                    const a = (s / segs) * Math.PI * 2;
+                    const wobbleX = tx + Math.sin(a * 3 + idx) * 0.004;
+                    const rLocal = radius - 0.006 + fbm3D(wobbleX * 1.4, Math.cos(a) * radius * 1.4, Math.sin(a) * radius * 1.4) * 0.015;
+                    let py = Math.cos(a) * rLocal;
+                    let pz = Math.sin(a) * rLocal;
+
+                    if (py < flatBottomY + 0.09) {
+                        const blend = THREE.MathUtils.clamp((flatBottomY + 0.09 - py) / 0.14, 0, 1);
+                        const sb = blend * blend * (3 - 2 * blend);
+                        py = THREE.MathUtils.lerp(py, flatBottomY - 0.002, sb * 0.88);
+                        pz *= 1.0 + sb * 0.035;
+                    }
+                    pts.push(new THREE.Vector3(wobbleX, py + yOffset, pz));
+                }
+                const twineCurve = new THREE.CatmullRomCurve3(pts, true);
+                const twineGeo = new THREE.TubeGeometry(twineCurve, 84, 0.0055, 6, true);
+                const twineMesh = new THREE.Mesh(twineGeo, twineMat);
+                twineMesh.castShadow = true;
+                twineMesh.receiveShadow = true;
+                twineMesh.name = `Twine_Loop_${idx + 1}`;
+                twineGroup.add(twineMesh);
+            });
+            baleGroup.add(twineGroup);
+
+            // 4. Oltre 920 ciuffi 3D di paglia sporgenti (facce circolari, spalle smussate e mantello)
+            const totalTufts = 940;
+            const instTufts = new THREE.InstancedMesh(tuftGeo, tuftMat, totalTufts);
+            instTufts.castShadow = true;
+            instTufts.receiveShadow = true;
+            instTufts.name = 'RoundBale_3DStrawTufts';
+
+            const rand = createPRNG(7741);
+            const dummy = new THREE.Object3D();
+            const up = new THREE.Vector3(0, 1, 0);
+            const normalDir = new THREE.Vector3();
+            const quat = new THREE.Quaternion();
+            const cInst = new THREE.Color();
+
+            const tuftPalette = [
+                new THREE.Color(0xfff1c4),
+                new THREE.Color(0xf5d47e),
+                new THREE.Color(0xe6ba5e),
+                new THREE.Color(0xd9c382)
+            ];
+
+            for (let i = 0; i < totalTufts; i++) {
+                const zone = rand();
+                let px = 0, py = 0, pz = 0;
+
+                if (zone < 0.46) {
+                    // Facce circolari (dove gli steli arrotolati sporgono maggiormente)
+                    const side = rand() > 0.5 ? 1 : -1;
+                    const r = (0.12 + Math.sqrt(rand()) * 0.86) * (radius - 0.04);
+                    const a = rand() * Math.PI * 2;
+                    px = side * (halfLen - 0.015);
+                    py = Math.cos(a) * r;
+                    pz = Math.sin(a) * r;
+                    normalDir.set(side * 0.88, Math.cos(a) * 0.35 + (rand() - 0.5) * 0.3, Math.sin(a) * 0.35 + (rand() - 0.5) * 0.3).normalize();
+                } else if (zone < 0.74) {
+                    // Spalle smussate (silhouette soffice e sfrangiata)
+                    const side = rand() > 0.5 ? 1 : -1;
+                    const a = rand() * Math.PI * 2;
+                    const r = radius - bevelR * (0.2 + rand() * 0.65);
+                    px = side * (flatBarrelHalf + bevelR * (0.3 + rand() * 0.55));
+                    py = Math.cos(a) * r;
+                    pz = Math.sin(a) * r;
+                    normalDir.set(side * 0.65, Math.cos(a) * 0.75, Math.sin(a) * 0.75).normalize();
+                } else {
+                    // Mantello cilindrico
+                    const a = rand() * Math.PI * 2;
+                    px = (rand() - 0.5) * (flatBarrelHalf * 1.9);
+                    py = Math.cos(a) * (radius - 0.012);
+                    pz = Math.sin(a) * (radius - 0.012);
+                    // Tangenziale-radiale (gli steli seguono l'avvolgimento del rotolo)
+                    const tangentY = -Math.sin(a);
+                    const tangentZ = Math.cos(a);
+                    normalDir.set(
+                        (rand() - 0.5) * 0.35,
+                        Math.cos(a) * 0.62 + tangentY * 0.65,
+                        Math.sin(a) * 0.62 + tangentZ * 0.65
+                    ).normalize();
+                }
+
+                // Evita che i ciuffi attraversino il pavimento sotto y = 0
+                if (py + yOffset < 0.05) {
+                    py = 0.05 - yOffset;
+                    normalDir.y = Math.abs(normalDir.y) + 0.3;
+                    normalDir.normalize();
+                }
+
+                dummy.position.set(px, py + yOffset, pz);
+                quat.setFromUnitVectors(up, normalDir);
+                dummy.quaternion.copy(quat);
+                dummy.rotateY(rand() * Math.PI * 2);
+
+                const s = 0.75 + rand() * 0.85;
+                dummy.scale.set(s, s * (0.85 + rand() * 0.45), s);
+                dummy.updateMatrix();
+                instTufts.setMatrixAt(i, dummy.matrix);
+
+                cInst.copy(tuftPalette[Math.floor(rand() * tuftPalette.length)]).multiplyScalar(0.9 + rand() * 0.2);
+                instTufts.setColorAt(i, cInst);
+            }
+
+            instTufts.instanceMatrix.needsUpdate = true;
+            if (instTufts.instanceColor) instTufts.instanceColor.needsUpdate = true;
+            baleGroup.add(instTufts);
+
+            return baleGroup;
+        }
+
+        // =====================================================================
+        // 5. COSTRUTTORE MODELLO 2: BALLA RETTANGOLARE CLASSICA ('HayBale_Rect')
+        //    ~1.12m x 0.54m x 0.46m, spigoli fortemente arrotondati, falde
+        //    compresse di fieno, 2 giri di spago incassati e 560+ ciuffi 3D
+        // =====================================================================
+        function createRectangularHayBale(hayMat, twineMat, tuftGeo, tuftMat) {
+            const rectGroup = new THREE.Group();
+            rectGroup.name = 'HayBale_Rect';
+
+            const w = 1.12;
+            const h = 0.54;
+            const d = 0.46;
+
+            // Box altamente suddiviso con raggi di smussatura generosi
+            const boxGeo = new RoundedBoxGeometry(w, h, d, 10, 0.085);
+            const pos = boxGeo.attributes.position;
+            const uv = boxGeo.attributes.uv;
+            const colors = new Float32Array(pos.count * 3);
+
+            const twineXs = [-0.27, 0.27];
+            const flakeCount = 8; // 8 falde compresse lungo X
+
+            const colCrevice = new THREE.Color(0x947339);
+            const colLight = new THREE.Color(0xfff2cf);
+            const tmpCol = new THREE.Color();
+
+            for (let i = 0; i < pos.count; i++) {
+                let x = pos.getX(i);
+                let y = pos.getY(i);
+                let z = pos.getZ(i);
+
+                const n = fbm3D(x * 2.2, y * 2.4, z * 2.4);
+
+                // Fessure tra le falde compresse lungo l'asse X
+                const normX = (x + w * 0.5) / w; // 0..1
+                const flakePhase = normX * flakeCount * Math.PI * 2;
+                const flakeSeam = Math.pow(Math.abs(Math.sin(flakePhase * 0.5)), 8.0); // picco stretto sulle giunture
+                const seamIndent = -flakeSeam * 0.014;
+
+                // Solchi dove lo spago stringe la balla
+                let twineIndent = 0;
+                for (let t = 0; t < twineXs.length; t++) {
+                    const dx = Math.abs(x - twineXs[t]);
+                    if (dx < 0.042) {
+                        twineIndent -= 0.016 * Math.cos((dx / 0.042) * Math.PI * 0.5);
+                    }
+                }
+
+                const radialDisp = n * 0.016 + seamIndent + twineIndent;
+                const lenYZ = Math.hypot(y, z);
+                if (lenYZ > 0.001) {
+                    y += (y / lenYZ) * radialDisp;
+                    z += (z / lenYZ) * radialDisp;
+                }
+                x += fbm3D(y * 3.0, z * 3.0, x * 2.0) * 0.012;
+
+                // Appiattimento morbido della faccia inferiore a terra
+                const bottomY = -h * 0.5 + 0.015;
+                if (y < bottomY + 0.05) {
+                    const b = THREE.MathUtils.clamp((bottomY + 0.05 - y) / 0.08, 0, 1);
+                    const sb = b * b * (3 - 2 * b);
+                    y = THREE.MathUtils.lerp(y, bottomY, sb * 0.9);
+                }
+
+                pos.setXYZ(i, x, y, z);
+
+                // Mappatura UV triplanare semplice per evitare stiramenti sugli spigoli
+                uv.setXY(i, (x + z) * 1.4, (y + z) * 1.4);
+
+                const ao = THREE.MathUtils.clamp(0.66 + n * 0.28 - flakeSeam * 0.35 + twineIndent * 18.0, 0.28, 1.0);
+                tmpCol.copy(colCrevice).lerp(colLight, ao);
+                colors[i * 3] = tmpCol.r;
+                colors[i * 3 + 1] = tmpCol.g;
+                colors[i * 3 + 2] = tmpCol.b;
+            }
+
+            boxGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            boxGeo.computeVertexNormals();
+
+            const yLift = h * 0.5 - 0.015;
+            boxGeo.translate(0, yLift, 0);
+
+            const baleMesh = new THREE.Mesh(boxGeo, hayMat);
+            baleMesh.castShadow = true;
+            baleMesh.receiveShadow = true;
+            baleMesh.name = 'RectBale_CoreMesh';
+            rectGroup.add(baleMesh);
+
+            // Due giri stretti di spago di legatura
+            const twineGroup = new THREE.Group();
+            twineGroup.name = 'RectBale_TwineLoops';
+            twineXs.forEach((tx, idx) => {
+                const hw = h * 0.5 - 0.018;
+                const hd = d * 0.5 - 0.018;
+                const cr = 0.072;
+                const pts = [];
+                const steps = 64;
+                for (let s = 0; s < steps; s++) {
+                    const a = (s / steps) * Math.PI * 2;
+                    // Superellisse arrotondata (squircle) che segue lo spigolo smussato della balla
+                    const cosA = Math.cos(a);
+                    const sinA = Math.sin(a);
+                    const py = Math.sign(sinA) * Math.pow(Math.abs(sinA), 0.38) * hw;
+                    const pz = Math.sign(cosA) * Math.pow(Math.abs(cosA), 0.38) * hd;
+                    const wx = tx + Math.sin(a * 4 + idx) * 0.003;
+                    pts.push(new THREE.Vector3(wx, Math.max(-hw + 0.005, py) + yLift, pz));
+                }
+                const curve = new THREE.CatmullRomCurve3(pts, true);
+                const tGeo = new THREE.TubeGeometry(curve, 72, 0.0052, 6, true);
+                const tMesh = new THREE.Mesh(tGeo, twineMat);
+                tMesh.castShadow = true;
+                tMesh.receiveShadow = true;
+                tMesh.name = `Rect_Twine_Loop_${idx + 1}`;
+                twineGroup.add(tMesh);
+            });
+            rectGroup.add(twineGroup);
+
+            // 580 ciuffi 3D lungo le giunture delle falde e sugli spigoli arrotondati
+            const tuftCount = 580;
+            const instTufts = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftCount);
+            instTufts.castShadow = true;
+            instTufts.receiveShadow = true;
+            instTufts.name = 'RectBale_3DStrawTufts';
+
+            const rand = createPRNG(6031);
+            const dummy = new THREE.Object3D();
+            const up = new THREE.Vector3(0, 1, 0);
+            const normalDir = new THREE.Vector3();
+            const quat = new THREE.Quaternion();
+            const cInst = new THREE.Color();
+
+            const tuftPalette = [
+                new THREE.Color(0xfff1c4),
+                new THREE.Color(0xf5d47e),
+                new THREE.Color(0xe6ba5e)
+            ];
+
+            for (let i = 0; i < tuftCount; i++) {
+                // Posiziona preferibilmente vicino alle linee di giunzione delle falde
+                const flakeIdx = Math.floor(rand() * (flakeCount + 1));
+                const seamX = -w * 0.5 + (flakeIdx / flakeCount) * w + (rand() - 0.5) * 0.06;
+                const px = THREE.MathUtils.clamp(seamX, -w * 0.49, w * 0.49);
+
+                const face = Math.floor(rand() * 5); // 0: top, 1: +Z, 2: -Z, 3: +X end, 4: -X end
+                let py = 0, pz = 0;
+
+                if (face === 0) {
+                    py = h * 0.5 - 0.025;
+                    pz = (rand() - 0.5) * (d * 0.92);
+                    normalDir.set((rand() - 0.5) * 0.5, 0.85, (rand() - 0.5) * 0.5).normalize();
+                } else if (face === 1 || face === 2) {
+                    const sz = face === 1 ? 1 : -1;
+                    py = (rand() - 0.42) * (h * 0.86);
+                    pz = sz * (d * 0.5 - 0.022);
+                    normalDir.set((rand() - 0.5) * 0.5, (rand() - 0.3) * 0.45, sz * 0.85).normalize();
+                } else {
+                    const sx = face === 3 ? 1 : -1;
+                    const finalX = sx * (w * 0.5 - 0.022);
+                    py = (rand() - 0.42) * (h * 0.84);
+                    pz = (rand() - 0.5) * (d * 0.86);
+                    normalDir.set(sx * 0.85, (rand() - 0.3) * 0.45, (rand() - 0.5) * 0.5).normalize();
+                    dummy.position.set(finalX, Math.max(0.05, py + yLift), pz);
+                    quat.setFromUnitVectors(up, normalDir);
+                    dummy.quaternion.copy(quat);
+                    dummy.rotateY(rand() * Math.PI * 2);
+                    const s = 0.68 + rand() * 0.65;
+                    dummy.scale.set(s, s * 0.9, s);
+                    dummy.updateMatrix();
+                    instTufts.setMatrixAt(i, dummy.matrix);
+                    cInst.copy(tuftPalette[Math.floor(rand() * tuftPalette.length)]).multiplyScalar(0.9 + rand() * 0.2);
+                    instTufts.setColorAt(i, cInst);
+                    continue;
+                }
+
+                dummy.position.set(px, Math.max(0.05, py + yLift), pz);
+                quat.setFromUnitVectors(up, normalDir);
+                dummy.quaternion.copy(quat);
+                dummy.rotateY(rand() * Math.PI * 2);
+                const s = 0.68 + rand() * 0.65;
+                dummy.scale.set(s, s * 0.9, s);
+                dummy.updateMatrix();
+                instTufts.setMatrixAt(i, dummy.matrix);
+
+                cInst.copy(tuftPalette[Math.floor(rand() * tuftPalette.length)]).multiplyScalar(0.9 + rand() * 0.2);
+                instTufts.setColorAt(i, cInst);
+            }
+
+            instTufts.instanceMatrix.needsUpdate = true;
+            if (instTufts.instanceColor) instTufts.instanceColor.needsUpdate = true;
+            rectGroup.add(instTufts);
+
+            return rectGroup;
+        }
+
+        // =====================================================================
+        // 6. SETUP SCENA STUDIO 360° PURO (ZERO UI, CYCLORAMA FOTOGRAFICO)
+        // =====================================================================
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xcfd4dc);
+        scene.fog = new THREE.Fog(0xcfd4dc, 14, 38);
+
+        const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.05, 100);
+        // Angolazione fotografica 3/4 per mostrare contemporaneamente la spirale frontale e il fianco
+        camera.position.set(2.45, 1.38, 2.55);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.05;
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        document.body.appendChild(renderer.domElement);
+
+        // Riflessi ambientali da studio fotografico (RoomEnvironment)
+        const pmremGenerator = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+        pmremGenerator.dispose();
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.enablePan = false;
+        controls.minPolarAngle = 0.08;
+        controls.maxPolarAngle = Math.PI / 2 - 0.03;
+        controls.minDistance = 1.35;
+        controls.maxDistance = 7.5;
+        controls.target.set(0, 0.68, 0);
+        controls.update();
+
+        // --- ILLUMINAZIONE DA STUDIO AUTOMOTIVE / PRODUCT ---
+        const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x8a919e, 0.78);
+        scene.add(hemiLight);
+
+        const keyLight = new THREE.DirectionalLight(0xfff5e4, 2.45);
+        keyLight.position.set(4.5, 6.2, 4.8);
+        keyLight.castShadow = true;
+        keyLight.shadow.mapSize.set(2048, 2048);
+        keyLight.shadow.camera.near = 1;
+        keyLight.shadow.camera.far = 18;
+        keyLight.shadow.camera.left = -2.5;
+        keyLight.shadow.camera.right = 2.5;
+        keyLight.shadow.camera.top = 2.5;
+        keyLight.shadow.camera.bottom = -2.5;
+        keyLight.shadow.bias = -0.0004;
+        keyLight.shadow.radius = 3.2;
+        scene.add(keyLight);
+
+        // Fill light fredda laterale
+        const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.90);
+        fillLight.position.set(-5.5, 3.2, 2.5);
+        scene.add(fillLight);
+
+        // Rim light posteriore per far brillare i singoli steli sporgenti
+        const rimLight = new THREE.DirectionalLight(0xffe8c2, 1.65);
+        rimLight.position.set(-3.5, 4.2, -5.2);
+        scene.add(rimLight);
+
+        // --- PAVIMENTO CYCLORAMA + OMBRA DI CONTATTO MORBIDA ---
+        const studioFloor = new THREE.Mesh(
+            new THREE.PlaneGeometry(80, 80),
+            new THREE.MeshStandardMaterial({
+                color: 0xcfd4dc,
+                roughness: 0.90,
+                metalness: 0.01
+            })
+        );
+        studioFloor.rotation.x = -Math.PI / 2;
+        studioFloor.receiveShadow = true;
+        scene.add(studioFloor);
+
+        const contactShadow = new THREE.Mesh(
+            new THREE.PlaneGeometry(2.35, 2.45),
+            new THREE.MeshBasicMaterial({
+                map: createContactShadowTexture(),
+                transparent: true,
+                depthWrite: false
+            })
+        );
+        contactShadow.rotation.x = -Math.PI / 2;
+        contactShadow.position.set(0, 0.003, 0);
+        scene.add(contactShadow);
+
+        // =====================================================================
+        // 7. ISTANZIAZIONE MATERIALI E MODELLI 3D DELLA BALLA DI FIENO
+        // =====================================================================
+        const hayBarrelTex = createHayPBRTextures();
+        const haySpiralTex = createSpiralEndCapTextures(hayBarrelTex);
+        const twineTex = createTwineTextures();
+
+        const barrelMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            map: hayBarrelTex.map,
+            bumpMap: hayBarrelTex.bumpMap,
+            bumpScale: 0.022,
+            roughnessMap: hayBarrelTex.roughnessMap,
+            roughness: 0.84,
+            metalness: 0.02,
+            vertexColors: true
+        });
+
+        const endCapMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            map: haySpiralTex.map,
+            bumpMap: haySpiralTex.bumpMap,
+            bumpScale: 0.025,
+            roughnessMap: haySpiralTex.roughnessMap,
+            roughness: 0.85,
+            metalness: 0.02,
+            vertexColors: true
+        });
+
+        const twineMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            map: twineTex.map,
+            bumpMap: twineTex.bumpMap,
+            bumpScale: 0.012,
+            roughness: 0.88,
+            metalness: 0.0
+        });
+
+        const tuftGeometry = create3DStrawTuftGeometry();
+        const tuftMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            roughness: 0.72,
+            metalness: 0.03,
+            vertexColors: true
+        });
+
+        const roundBale = createRoundHayBale(barrelMaterial, endCapMaterial, twineMaterial, tuftGeometry, tuftMaterial);
+        scene.add(roundBale);
+
+        const rectBale = createRectangularHayBale(barrelMaterial, twineMaterial, tuftGeometry, tuftMaterial);
+        rectBale.visible = false;
+        scene.add(rectBale);
+
+        // =====================================================================
+        // 8. CONTROLLI SILENZIOSI DA TASTIERA (1, 2, Space, L, E)
+        // =====================================================================
+        let activeVariant = 1; // 1 = Round, 2 = Rectangular
+        let autoTurntable = false;
+
+        const camGoal = {
+            active: false,
+            pos: new THREE.Vector3(),
+            target: new THREE.Vector3()
+        };
+
+        function setVariant(mode) {
+            activeVariant = mode;
+            if (mode === 1) {
+                roundBale.visible = true;
+                rectBale.visible = false;
+                contactShadow.scale.set(1.0, 1.0, 1.0);
+                camGoal.pos.set(2.45, 1.38, 2.55);
+                camGoal.target.set(0, 0.68, 0);
+                camGoal.active = true;
+            } else {
+                roundBale.visible = false;
+                rectBale.visible = true;
+                contactShadow.scale.set(0.86, 0.56, 1.0);
+                camGoal.pos.set(1.65, 0.85, 1.75);
+                camGoal.target.set(0, 0.27, 0);
+                camGoal.active = true;
+            }
+        }
+
+        const lightPresets = [
+            {
+                // Neutral Photographic Studio (default)
+                bg: 0xcfd4dc,
+                keyColor: 0xfff5e4, keyInt: 2.45, keyPos: [4.5, 6.2, 4.8],
+                fillColor: 0xdbeafe, fillInt: 0.90,
+                rimColor: 0xffe8c2, rimInt: 1.65,
+                hemiSky: 0xf8fafc, hemiGround: 0x8a919e, hemiInt: 0.78,
+                exposure: 1.05
+            },
+            {
+                // Golden Hour Sunset
+                bg: 0xd8cfc2,
+                keyColor: 0xffc675, keyInt: 2.85, keyPos: [5.5, 3.6, 4.2],
+                fillColor: 0xc7d2fe, fillInt: 0.72,
+                rimColor: 0xffa94d, rimInt: 2.15,
+                hemiSky: 0xffedd5, hemiGround: 0x6b5c4c, hemiInt: 0.75,
+                exposure: 1.08
+            },
+            {
+                // Bright Midday Sun
+                bg: 0xdce2ea,
+                keyColor: 0xfffdf7, keyInt: 3.10, keyPos: [2.8, 8.5, 3.2],
+                fillColor: 0xe0f2fe, fillInt: 1.05,
+                rimColor: 0xffffff, rimInt: 1.25,
+                hemiSky: 0xe0f2fe, hemiGround: 0x9ca3af, hemiInt: 0.92,
+                exposure: 1.06
+            }
+        ];
+        let lightIdx = 0;
+
+        function applyLightingPreset(idx) {
+            const p = lightPresets[idx];
+            scene.background.setHex(p.bg);
+            scene.fog.color.setHex(p.bg);
+            studioFloor.material.color.setHex(p.bg);
+
+            keyLight.color.setHex(p.keyColor);
+            keyLight.intensity = p.keyInt;
+            keyLight.position.set(...p.keyPos);
+
+            fillLight.color.setHex(p.fillColor);
+            fillLight.intensity = p.fillInt;
+
+            rimLight.color.setHex(p.rimColor);
+            rimLight.intensity = p.rimInt;
+
+            hemiLight.color.setHex(p.hemiSky);
+            hemiLight.groundColor.setHex(p.hemiGround);
+            hemiLight.intensity = p.hemiInt;
+
+            renderer.toneMappingExposure = p.exposure;
+        }
+
+        function exportActiveBaleGLB() {
+            const exporter = new GLTFExporter();
+            const targetModel = activeVariant === 1 ? roundBale : rectBale;
+            exporter.parse(
+                targetModel,
+                (result) => {
+                    const blob = new Blob([result], { type: 'model/gltf-binary' });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = 'hay_bale_3d.glb';
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                },
+                (err) => {
+                    console.error('Errore esportazione GLB:', err);
+                },
+                { binary: true }
+            );
+        }
+
+        controls.addEventListener('start', () => {
+            camGoal.active = false;
+        });
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                autoTurntable = !autoTurntable;
+                return;
+            }
+            const k = e.key.toLowerCase();
+            if (k === '1') setVariant(1);
+            else if (k === '2') setVariant(2);
+            else if (k === 'l') {
+                lightIdx = (lightIdx + 1) % lightPresets.length;
+                applyLightingPreset(lightIdx);
+            } else if (k === 'e') {
+                exportActiveBaleGLB();
+            }
+        });
+
+        // =====================================================================
+        // 9. LOOP DI RENDERING 60FPS
+        // =====================================================================
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = Math.min(clock.getDelta(), 0.05);
+
+            if (autoTurntable) {
+                const activeObj = activeVariant === 1 ? roundBale : rectBale;
+                activeObj.rotation.y += dt * 0.45;
+            }
+
+            if (camGoal.active) {
+                camera.position.lerp(camGoal.pos, Math.min(1, dt * 5.5));
+                controls.target.lerp(camGoal.target, Math.min(1, dt * 5.5));
+                if (camera.position.distanceTo(camGoal.pos) < 0.015) {
+                    camGoal.active = false;
+                }
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        window.onload = function () {
+            animate();
+        };
+    </script>
+</body>
+</html>

@@ -1,0 +1,1462 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Quercia & Albero a Chioma Folta 3D — Studio 360°</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background-color: #cfd4dc;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            outline: none;
+            touch-action: none;
+        }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+        import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+        import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
+
+        // =====================================================================
+        // 1. PRNG DETERMINISTICO PER TEXTURE E RAMIFICAZIONE ORGANICA
+        // =====================================================================
+        function createPRNG(seed) {
+            let s = seed >>> 0;
+            return function () {
+                s = (s + 0x6D2B79F5) >>> 0;
+                let t = Math.imul(s ^ (s >>> 15), 1 | s);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+
+        // =====================================================================
+        // 2. TEXTURE PBR PROCEDURALI 1024x1024
+        //    - Corteccia di Quercia profondamente solcata con muschio/licheni
+        //    - Rametto botanico di foglie di quercia lobate con alpha cutout
+        //    - Prato/terra del diorama circolare
+        // =====================================================================
+        function createOakBarkTextures() {
+            const size = 1024;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            const rough = document.createElement('canvas');
+            rough.width = rough.height = size;
+            const rctx = rough.getContext('2d');
+
+            // Sfondo base delle fessure profonde della corteccia
+            actx.fillStyle = '#241b15';
+            actx.fillRect(0, 0, size, size);
+            bctx.fillStyle = '#1e1e1e';
+            bctx.fillRect(0, 0, size, size);
+            rctx.fillStyle = '#f5f5f5';
+            rctx.fillRect(0, 0, size, size);
+
+            const rand = createPRNG(6029);
+
+            // Creste longitudinali intrecciate della corteccia di quercia (seamless wrap)
+            const numRidges = 260;
+            for (let i = 0; i < numRidges; i++) {
+                const startX = rand() * size;
+                const width = 10 + rand() * 24;
+                const freq1 = 1 + Math.floor(rand() * 3);
+                const freq2 = 2 + Math.floor(rand() * 4);
+                const amp1 = 14 + rand() * 22;
+                const amp2 = 5 + rand() * 10;
+                const phase1 = rand() * Math.PI * 2;
+                const phase2 = rand() * Math.PI * 2;
+
+                // Tonalità corteccia: marrone scuro, grigio cenere e ocra legnoso
+                const tonePick = rand();
+                let rCol, gCol, bCol;
+                if (tonePick < 0.45) {
+                    rCol = 66 + Math.floor(rand() * 26);
+                    gCol = 54 + Math.floor(rand() * 22);
+                    bCol = 44 + Math.floor(rand() * 18);
+                } else if (tonePick < 0.82) {
+                    rCol = 82 + Math.floor(rand() * 28);
+                    gCol = 76 + Math.floor(rand() * 26);
+                    bCol = 68 + Math.floor(rand() * 24);
+                } else {
+                    rCol = 52 + Math.floor(rand() * 20);
+                    gCol = 42 + Math.floor(rand() * 18);
+                    bCol = 34 + Math.floor(rand() * 16);
+                }
+
+                const steps = 48;
+                const stepY = size / steps;
+
+                [-size, 0, size].forEach((offsetX) => {
+                    // Cresta esterna rialzata
+                    actx.strokeStyle = `rgb(${rCol},${gCol},${bCol})`;
+                    actx.lineWidth = width;
+                    actx.lineCap = 'round';
+                    actx.beginPath();
+
+                    bctx.strokeStyle = `rgb(${165 + Math.floor(rand() * 75)},${165 + Math.floor(rand() * 75)},${165 + Math.floor(rand() * 75)})`;
+                    bctx.lineWidth = width * 0.92;
+                    bctx.lineCap = 'round';
+                    bctx.beginPath();
+
+                    rctx.strokeStyle = `rgb(${195 + Math.floor(rand() * 45)},${195 + Math.floor(rand() * 45)},${195 + Math.floor(rand() * 45)})`;
+                    rctx.lineWidth = width * 0.9;
+                    rctx.beginPath();
+
+                    for (let s = 0; s <= steps; s++) {
+                        const y = s * stepY;
+                        const t = (y / size) * Math.PI * 2;
+                        const x = startX + offsetX + Math.sin(t * freq1 + phase1) * amp1 + Math.cos(t * freq2 + phase2) * amp2;
+                        if (s === 0) {
+                            actx.moveTo(x, y);
+                            bctx.moveTo(x, y);
+                            rctx.moveTo(x, y);
+                        } else {
+                            actx.lineTo(x, y);
+                            bctx.lineTo(x, y);
+                            rctx.lineTo(x, y);
+                        }
+                    }
+                    actx.stroke();
+                    bctx.stroke();
+                    rctx.stroke();
+
+                    // Solco scuro inciso al centro/fianco della placca
+                    actx.strokeStyle = 'rgba(22, 16, 12, 0.72)';
+                    actx.lineWidth = 2.5 + rand() * 3.5;
+                    actx.stroke();
+
+                    bctx.strokeStyle = '#181818';
+                    bctx.lineWidth = 3.5 + rand() * 3.5;
+                    bctx.stroke();
+                });
+            }
+
+            // Crepe trasversali delle placche di corteccia
+            for (let c = 0; c < 650; c++) {
+                const cx = rand() * size;
+                const cy = rand() * size;
+                const cw = 12 + rand() * 26;
+                actx.strokeStyle = 'rgba(24, 17, 13, 0.65)';
+                actx.lineWidth = 2 + rand() * 2.5;
+                actx.beginPath();
+                actx.moveTo(cx - cw * 0.5, cy);
+                actx.lineTo(cx + cw * 0.5, cy + (rand() - 0.5) * 8);
+                actx.stroke();
+
+                bctx.strokeStyle = '#242424';
+                bctx.lineWidth = 3;
+                bctx.beginPath();
+                bctx.moveTo(cx - cw * 0.5, cy);
+                bctx.lineTo(cx + cw * 0.5, cy + (rand() - 0.5) * 8);
+                bctx.stroke();
+            }
+
+            // Accenti naturali di muschio verde-oliva e licheni grigio-salvia
+            for (let m = 0; m < 140; m++) {
+                const mx = rand() * size;
+                const my = rand() * size;
+                const mr = 8 + rand() * 24;
+                const isMoss = rand() > 0.42;
+                actx.fillStyle = isMoss ? 'rgba(64, 82, 42, 0.28)' : 'rgba(134, 144, 128, 0.22)';
+                [-size, 0, size].forEach((ox) => {
+                    actx.beginPath();
+                    actx.ellipse(mx + ox, my, mr, mr * (0.6 + rand() * 0.8), rand() * Math.PI, 0, Math.PI * 2);
+                    actx.fill();
+                });
+            }
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.wrapS = map.wrapT = THREE.RepeatWrapping;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bump);
+            bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+            bumpMap.anisotropy = 8;
+
+            const roughnessMap = new THREE.CanvasTexture(rough);
+            roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+            roughnessMap.anisotropy = 8;
+
+            return { map, bumpMap, roughnessMap };
+        }
+
+        // Texture botanica 1024x1024 ad alta definizione di un rametto di quercia
+        // con 13 foglie lobate sovrapposte, piccioli legnosi e venature a rilievo
+        function createOakLeafSprigTextures() {
+            const size = 1024;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            const rough = document.createElement('canvas');
+            rough.width = rough.height = size;
+            const rctx = rough.getContext('2d');
+
+            // Sfondo iniziale verde foglia (color bleeding sotto i bordi alpha per evitare aloni)
+            actx.clearRect(0, 0, size, size);
+            bctx.fillStyle = '#707070';
+            bctx.fillRect(0, 0, size, size);
+            rctx.fillStyle = '#9a9a9a';
+            rctx.fillRect(0, 0, size, size);
+
+            const rand = createPRNG(8472);
+
+            // Disegna i rametti legnosi ramificati al centro
+            function drawTwig(x0, y0, x1, y1, w0, w1) {
+                actx.strokeStyle = '#4e3c28';
+                actx.lineWidth = w0;
+                actx.lineCap = 'round';
+                actx.beginPath();
+                actx.moveTo(x0, y0);
+                actx.quadraticCurveTo((x0 + x1) * 0.5 + (rand() - 0.5) * 18, (y0 + y1) * 0.5, x1, y1);
+                actx.stroke();
+
+                bctx.strokeStyle = '#d0d0d0';
+                bctx.lineWidth = w0;
+                bctx.lineCap = 'round';
+                bctx.beginPath();
+                bctx.moveTo(x0, y0);
+                bctx.quadraticCurveTo((x0 + x1) * 0.5, (y0 + y1) * 0.5, x1, y1);
+                bctx.stroke();
+            }
+
+            // Funzione per tracciare il profilo lobato tipico della foglia di quercia (Quercus robur / pubescens)
+            function traceOakLeafPath(ctx, len, wid, lobes) {
+                ctx.beginPath();
+                ctx.moveTo(0, 0); // Attacco picciolo
+
+                // Lato destro dal basso verso l'apice
+                for (let i = 0; i <= lobes; i++) {
+                    const t0 = i / lobes;
+                    const t1 = (i + 0.5) / lobes;
+                    const t2 = Math.min(1.0, (i + 1.0) / lobes);
+
+                    const env0 = Math.sin(Math.pow(t0, 0.68) * Math.PI);
+                    const envMid = Math.sin(Math.pow(t1, 0.68) * Math.PI);
+                    const env2 = Math.sin(Math.pow(t2, 0.68) * Math.PI);
+
+                    const sinusW = wid * 0.24 * env0;
+                    const lobeW = wid * 0.52 * envMid;
+
+                    if (i < lobes) {
+                        ctx.quadraticCurveTo(lobeW * 1.15, -len * t1, sinusW, -len * t2);
+                    } else {
+                        // Lobo apicale arrotondato
+                        ctx.quadraticCurveTo(wid * 0.16, -len * 0.98, 0, -len);
+                    }
+                }
+
+                // Lato sinistro dall'apice verso la base
+                for (let i = lobes; i >= 0; i--) {
+                    const t0 = i / lobes;
+                    const t1 = Math.max(0.0, (i - 0.5) / lobes);
+                    const t2 = Math.max(0.0, (i - 1.0) / lobes);
+
+                    const env0 = Math.sin(Math.pow(t0, 0.68) * Math.PI);
+                    const envMid = Math.sin(Math.pow(t1, 0.68) * Math.PI);
+                    const env2 = Math.sin(Math.pow(t2, 0.68) * Math.PI);
+
+                    const sinusW = wid * 0.24 * env2;
+                    const lobeW = wid * 0.52 * envMid;
+
+                    if (i > 0) {
+                        ctx.quadraticCurveTo(-lobeW * 1.15, -len * t1, -sinusW, -len * t2);
+                    } else {
+                        ctx.closePath();
+                    }
+                }
+            }
+
+            // Disegna una singola foglia di quercia con ombreggiatura, nervature e bump
+            function drawOakLeaf(cx, cy, angle, len, wid, toneVariant) {
+                const lobes = 4;
+
+                // Palette verde naturale (verde bosco profondo -> verde germoglio soleggiato)
+                const palettes = [
+                    { base: '#2c4f1e', mid: '#3f6d29', tip: '#598c38', vein: '#7da852' },
+                    { base: '#345c22', mid: '#4b7d30', tip: '#689e42', vein: '#8bb85e' },
+                    { base: '#244419', mid: '#365e23', tip: '#4c7a31', vein: '#6e9646' },
+                    { base: '#3e6626', mid: '#568834', tip: '#76ab48', vein: '#98c468' }
+                ];
+                const pal = palettes[toneVariant % palettes.length];
+
+                // 1. Albedo
+                actx.save();
+                actx.translate(cx, cy);
+                actx.rotate(angle);
+
+                // Leggera ombra proiettata sulle foglie sottostanti
+                actx.shadowColor = 'rgba(12, 24, 8, 0.45)';
+                actx.shadowBlur = 14;
+                actx.shadowOffsetX = 4;
+                actx.shadowOffsetY = 6;
+
+                traceOakLeafPath(actx, len, wid, lobes);
+                const grad = actx.createLinearGradient(0, 0, 0, -len);
+                grad.addColorStop(0.0, pal.base);
+                grad.addColorStop(0.55, pal.mid);
+                grad.addColorStop(1.0, pal.tip);
+                actx.fillStyle = grad;
+                actx.fill();
+
+                actx.shadowColor = 'transparent';
+
+                // Sottile bordo fogliare
+                actx.strokeStyle = pal.base;
+                actx.lineWidth = 2.0;
+                actx.stroke();
+
+                // Nervatura centrale + nervature secondarie verso ciascun lobo
+                actx.strokeStyle = pal.vein;
+                actx.lineWidth = 3.2;
+                actx.beginPath();
+                actx.moveTo(0, 4);
+                actx.lineTo(0, -len * 0.92);
+                actx.stroke();
+
+                for (let l = 0; l < lobes; l++) {
+                    const t = (l + 0.5) / lobes;
+                    const envMid = Math.sin(Math.pow(t, 0.68) * Math.PI);
+                    const ly = -len * t;
+                    const lx = wid * 0.42 * envMid;
+                    [-1, 1].forEach((side) => {
+                        actx.lineWidth = 1.8;
+                        actx.beginPath();
+                        actx.moveTo(0, ly + len * 0.06);
+                        actx.quadraticCurveTo(side * lx * 0.5, ly + len * 0.02, side * lx, ly - len * 0.02);
+                        actx.stroke();
+                    });
+                }
+                actx.restore();
+
+                // 2. Bump Map
+                bctx.save();
+                bctx.translate(cx, cy);
+                bctx.rotate(angle);
+                traceOakLeafPath(bctx, len, wid, lobes);
+                bctx.fillStyle = '#9e9e9e';
+                bctx.fill();
+                bctx.strokeStyle = '#efefef';
+                bctx.lineWidth = 3.5;
+                bctx.beginPath();
+                bctx.moveTo(0, 4);
+                bctx.lineTo(0, -len * 0.92);
+                bctx.stroke();
+                bctx.restore();
+
+                // 3. Roughness Map (cerosità naturale della pagina fogliare)
+                rctx.save();
+                rctx.translate(cx, cy);
+                rctx.rotate(angle);
+                traceOakLeafPath(rctx, len, wid, lobes);
+                rctx.fillStyle = toneVariant % 2 === 0 ? '#787878' : '#8c8c8c';
+                rctx.fill();
+                rctx.restore();
+            }
+
+            // Disegna fusto principale del rametto e 3 biforcazioni
+            drawTwig(512, 980, 512, 260, 14, 5);
+            drawTwig(512, 740, 260, 470, 9, 4);
+            drawTwig(512, 680, 770, 430, 9, 4);
+            drawTwig(512, 500, 320, 250, 7, 3);
+            drawTwig(512, 470, 710, 230, 7, 3);
+
+            // Disposizione botanica densa di 16 foglie lobate lungo tutti i rametti
+            const leafPlacements = [
+                // Foglie inferiori laterali
+                { x: 470, y: 830, ang: -1.18, len: 255, wid: 145, t: 2 },
+                { x: 555, y: 815, ang: 1.15, len: 265, wid: 150, t: 0 },
+                // Ramo sinistro basso
+                { x: 380, y: 610, ang: -1.35, len: 270, wid: 152, t: 2 },
+                { x: 340, y: 550, ang: -0.52, len: 250, wid: 140, t: 1 },
+                { x: 265, y: 480, ang: -0.98, len: 275, wid: 156, t: 3 },
+                // Ramo destro basso
+                { x: 640, y: 580, ang: 1.32, len: 275, wid: 154, t: 0 },
+                { x: 685, y: 515, ang: 0.48, len: 255, wid: 142, t: 1 },
+                { x: 765, y: 440, ang: 0.95, len: 280, wid: 158, t: 3 },
+                // Ramo sinistro alto
+                { x: 420, y: 385, ang: -0.88, len: 245, wid: 138, t: 1 },
+                { x: 325, y: 265, ang: -0.55, len: 255, wid: 144, t: 3 },
+                // Ramo destro alto
+                { x: 605, y: 365, ang: 0.85, len: 250, wid: 140, t: 1 },
+                { x: 705, y: 245, ang: 0.52, len: 260, wid: 146, t: 3 },
+                // Ciuffo apicale centrale
+                { x: 495, y: 420, ang: -0.35, len: 265, wid: 148, t: 0 },
+                { x: 530, y: 390, ang: 0.38, len: 265, wid: 148, t: 1 },
+                { x: 512, y: 280, ang: -0.06, len: 285, wid: 162, t: 3 }
+            ];
+
+            leafPlacements.forEach((lp) => {
+                drawOakLeaf(lp.x, lp.y, lp.ang, lp.len, lp.wid, lp.t);
+            });
+
+            // Color-bleeding per eliminare qualsiasi alone scuro o bianco sui bordi alpha
+            const imgData = actx.getImageData(0, 0, size, size);
+            const px = imgData.data;
+            for (let i = 0; i < px.length; i += 4) {
+                if (px[i + 3] < 40) {
+                    px[i] = 58;
+                    px[i + 1] = 98;
+                    px[i + 2] = 36;
+                }
+            }
+            actx.putImageData(imgData, 0, 0);
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bump);
+            bumpMap.anisotropy = 8;
+
+            const roughnessMap = new THREE.CanvasTexture(rough);
+            roughnessMap.anisotropy = 8;
+
+            return { map, bumpMap, roughnessMap };
+        }
+
+        // Texture terreno prato + terra battuta attorno alle radici
+        function createMeadowGroundTextures() {
+            const size = 1024;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            const cx = size * 0.5;
+            const cy = size * 0.5;
+
+            // Prato verde intenso (ispirato alla seconda foto di riferimento)
+            actx.fillStyle = '#4c6e26';
+            actx.fillRect(0, 0, size, size);
+            bctx.fillStyle = '#808080';
+            bctx.fillRect(0, 0, size, size);
+
+            // Chiazza di terra e muschio sotto il colletto radicale dell'albero
+            const rootSoil = actx.createRadialGradient(cx, cy, size * 0.03, cx, cy, size * 0.22);
+            rootSoil.addColorStop(0.0, '#4a3a28');
+            rootSoil.addColorStop(0.55, '#544a2a');
+            rootSoil.addColorStop(1.0, 'rgba(76, 110, 38, 0.0)');
+            actx.fillStyle = rootSoil;
+            actx.fillRect(0, 0, size, size);
+
+            const rand = createPRNG(1199);
+            for (let i = 0; i < 16000; i++) {
+                const x = rand() * size;
+                const y = rand() * size;
+                const d = Math.hypot(x - cx, y - cy) / (size * 0.5);
+                const r = 1.2 + rand() * 4.2;
+
+                if (d < 0.26 && rand() > 0.35) {
+                    actx.fillStyle = rand() > 0.5 ? 'rgba(62, 48, 32, 0.36)' : 'rgba(96, 82, 52, 0.30)';
+                    bctx.fillStyle = 'rgba(195, 195, 195, 0.35)';
+                } else {
+                    actx.fillStyle = rand() > 0.45 ? 'rgba(92, 134, 44, 0.30)' : 'rgba(48, 76, 22, 0.32)';
+                    bctx.fillStyle = rand() > 0.5 ? 'rgba(175, 175, 175, 0.30)' : 'rgba(85, 85, 85, 0.30)';
+                }
+                actx.beginPath();
+                actx.arc(x, y, r, 0, Math.PI * 2);
+                actx.fill();
+
+                bctx.beginPath();
+                bctx.arc(x, y, r, 0, Math.PI * 2);
+                bctx.fill();
+            }
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bump);
+            bumpMap.anisotropy = 8;
+
+            return { map, bumpMap };
+        }
+
+        // =====================================================================
+        // 3. COSTRUTTORE SCHELETRO LEGNOSO SCOLPITO (TRONCO, CONTRAFFORTI & RAMI)
+        //    Tubi affusolati lungo CatmullRomCurve3 con fluting radicale e biforcazioni
+        // =====================================================================
+        function buildTaperedBranchGeometry(points, rStart, rEnd, tubularSegs, radialSegs, rootFlare = false) {
+            const curve = new THREE.CatmullRomCurve3(points);
+            const frames = curve.computeFrenetFrames(tubularSegs, false);
+
+            const positions = [];
+            const uvs = [];
+            const colors = [];
+            const indices = [];
+
+            const colRoot = new THREE.Color(0x6e6458);
+            const colTrunk = new THREE.Color(0x9e9284);
+            const colTwig = new THREE.Color(0x7a6c5c);
+            const tmp = new THREE.Color();
+
+            const arcLength = curve.getLength();
+
+            for (let i = 0; i <= tubularSegs; i++) {
+                const t = i / tubularSegs;
+                const p = curve.getPointAt(t);
+                const N = frames.normals[i];
+                const B = frames.binormals[i];
+
+                // Rastremazione organica lungo la lunghezza
+                let baseR = THREE.MathUtils.lerp(rStart, rEnd, Math.pow(t, 0.82));
+
+                // Svasatura del colletto radicale (root flare) vicino a t = 0
+                let flareStrength = 0;
+                if (rootFlare && t < 0.24) {
+                    const f = 1.0 - t / 0.24;
+                    flareStrength = f * f;
+                    baseR *= (1.0 + flareStrength * 0.58);
+                }
+
+                if (rootFlare) {
+                    tmp.copy(colRoot).lerp(colTrunk, THREE.MathUtils.clamp(t * 3.5, 0, 1));
+                } else {
+                    tmp.copy(colTrunk).lerp(colTwig, t * 0.75);
+                }
+
+                for (let j = 0; j <= radialSegs; j++) {
+                    const u = j / radialSegs;
+                    const theta = u * Math.PI * 2;
+
+                    // Scanalature dei contrafforti radicali a 5 lobi alla base
+                    let buttress = 1.0;
+                    if (flareStrength > 0.001) {
+                        buttress += flareStrength * 0.26 * Math.cos(theta * 5.0 + 0.4);
+                    }
+                    // Leggera irregolarità nodosa della corteccia lungo tutto il ramo
+                    const barkRipple = 1.0 + 0.045 * Math.sin(theta * 4.0 + t * 14.0);
+                    const r = baseR * buttress * barkRipple;
+
+                    const cosT = Math.cos(theta);
+                    const sinT = Math.sin(theta);
+
+                    positions.push(
+                        p.x + (N.x * cosT + B.x * sinT) * r,
+                        p.y + (N.y * cosT + B.y * sinT) * r,
+                        p.z + (N.z * cosT + B.z * sinT) * r
+                    );
+                    uvs.push(u * Math.max(1, Math.round(rStart * 12)), (t * arcLength) * 0.85);
+                    colors.push(tmp.r, tmp.g, tmp.b);
+                }
+            }
+
+            const stride = radialSegs + 1;
+            for (let i = 0; i < tubularSegs; i++) {
+                for (let j = 0; j < radialSegs; j++) {
+                    const a = i * stride + j;
+                    const b = (i + 1) * stride + j;
+                    const c = (i + 1) * stride + (j + 1);
+                    const d = i * stride + (j + 1);
+                    indices.push(a, b, d, b, c, d);
+                }
+            }
+
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+            geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            geo.setIndex(indices);
+            const nonIdx = geo.toNonIndexed();
+            geo.dispose();
+            nonIdx.computeVertexNormals();
+            return nonIdx;
+        }
+
+        // =====================================================================
+        // 4. GEOMETRIA CLUSTER FOGLIAME 3D CURVO CON NORMALI SFERICHE SFUMATE
+        //    3 schede incrociate/bombate a cupola per rametto + normali fuse
+        //    verso l'esterno del lobo per illuminazione volumetrica morbida!
+        // =====================================================================
+        function createCurvedFoliageClusterGeometry() {
+            const cards = [];
+
+            // Crea una scheda fogliare bombata e arcuata (3x4 suddivisioni)
+            function makeCurvedCard(rotY, tiltX, rollZ, scaleW, scaleH, offsetY) {
+                const segW = 3;
+                const segH = 4;
+                const positions = [];
+                const uvs = [];
+                const indices = [];
+
+                for (let iy = 0; iy <= segH; iy++) {
+                    const v = iy / segH; // 0 = base rametto, 1 = punta
+                    const y = v * scaleH;
+                    // Arcuatura naturale del rametto fogliare
+                    const archZ = Math.sin(v * Math.PI) * (scaleH * 0.16) - (v * v) * (scaleH * 0.10);
+
+                    for (let ix = 0; ix <= segW; ix++) {
+                        const u = ix / segW; // 0 .. 1
+                        const uCentered = u * 2.0 - 1.0; // -1 .. +1
+                        const x = uCentered * (scaleW * 0.5);
+                        // Bombatura trasversale a cupoletta
+                        const cupZ = (1.0 - uCentered * uCentered) * (scaleW * 0.14);
+
+                        positions.push(x, y, archZ + cupZ);
+                        uvs.push(u, v);
+                    }
+                }
+
+                const stride = segW + 1;
+                for (let iy = 0; iy < segH; iy++) {
+                    for (let ix = 0; ix < segW; ix++) {
+                        const a = iy * stride + ix;
+                        const b = (iy + 1) * stride + ix;
+                        const c = (iy + 1) * stride + (ix + 1);
+                        const d = iy * stride + (ix + 1);
+                        indices.push(a, b, d, b, c, d);
+                    }
+                }
+
+                const g = new THREE.BufferGeometry();
+                g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+                g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+                g.setIndex(indices);
+                const nonIdx = g.toNonIndexed();
+                g.dispose();
+
+                const mat4 = new THREE.Matrix4();
+                const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(tiltX, rotY, rollZ, 'YXZ'));
+                mat4.compose(new THREE.Vector3(0, offsetY, 0), q, new THREE.Vector3(1, 1, 1));
+                nonIdx.applyMatrix4(mat4);
+                return nonIdx;
+            }
+
+            // Tre rametti curvi intrecciati a 120° per formare un ciuffo 3D pieno da ogni angolo
+            cards.push(makeCurvedCard(0.0, 0.42, 0.08, 1.05, 1.05, -0.05));
+            cards.push(makeCurvedCard((Math.PI * 2) / 3, 0.48, -0.10, 1.00, 1.00, 0.0));
+            cards.push(makeCurvedCard((Math.PI * 4) / 3, 0.38, 0.12, 1.02, 0.98, 0.04));
+
+            const merged = BufferGeometryUtils.mergeGeometries(cards, false);
+            cards.forEach((c) => c.dispose());
+            merged.computeVertexNormals();
+
+            // Sostituiamo/fondiamo le normali dei vertici con normali sferiche irradiate
+            // dal baricentro del cluster verso l'esterno (tecnica AAA per fogliame soffice)
+            const pos = merged.attributes.position;
+            const norm = merged.attributes.normal;
+            const center = new THREE.Vector3(0, 0.42, 0);
+            const vPos = new THREE.Vector3();
+            const vOrigN = new THREE.Vector3();
+            const vSphereN = new THREE.Vector3();
+
+            for (let i = 0; i < pos.count; i++) {
+                vPos.fromBufferAttribute(pos, i);
+                vOrigN.fromBufferAttribute(norm, i);
+                vSphereN.subVectors(vPos, center);
+                if (vSphereN.lengthSq() < 0.0001) vSphereN.set(0, 1, 0);
+                vSphereN.normalize();
+
+                // Miscela 82% normale sferica + 18% normale geometrica per volume pieno senza facce piatte
+                vSphereN.lerp(vOrigN, 0.18).normalize();
+                norm.setXYZ(i, vSphereN.x, vSphereN.y, vSphereN.z);
+            }
+            norm.needsUpdate = true;
+
+            return merged;
+        }
+
+        // =====================================================================
+        // 5. SHADER GLSL PER ONDE DI VENTO E TRASLUCENZA FOGLIARE (SSS)
+        // =====================================================================
+        const windUniforms = {
+            uTime: { value: 0 },
+            uWindStrength: { value: 0.22 } // Brezza gentile di default
+        };
+
+        function createFoliageMaterial(leafTextures) {
+            const mat = new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                map: leafTextures.map,
+                bumpMap: leafTextures.bumpMap,
+                bumpScale: 0.012,
+                roughnessMap: leafTextures.roughnessMap,
+                roughness: 0.62,
+                metalness: 0.02,
+                alphaTest: 0.42,
+                side: THREE.DoubleSide
+            });
+
+            mat.onBeforeCompile = (shader) => {
+                shader.uniforms.uTime = windUniforms.uTime;
+                shader.uniforms.uWindStrength = windUniforms.uWindStrength;
+
+                shader.vertexShader = shader.vertexShader.replace(
+                    '#include <common>',
+                    `#include <common>
+                    uniform float uTime;
+                    uniform float uWindStrength;`
+                );
+
+                shader.vertexShader = shader.vertexShader.replace(
+                    '#include <begin_vertex>',
+                    `#include <begin_vertex>
+                    // Ancorato alla base del rametto (transformed.y = 0); oscilla verso la punta
+                    float tipWeight = clamp(transformed.y, 0.0, 1.3);
+
+                    #ifdef USE_INSTANCING
+                        vec3 worldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+                    #else
+                        vec3 worldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+                    #endif
+
+                    // Onda lenta globale dei rami + fruscio rapido delle singole foglie
+                    float branchSway = sin(uTime * 1.35 + worldPos.x * 0.42 + worldPos.z * 0.35);
+                    float leafFlutter = sin(uTime * 4.8 + worldPos.x * 3.4 + worldPos.y * 4.1 + worldPos.z * 3.2) * 0.35;
+                    float gust = sin(uTime * 0.55 + worldPos.x * 0.22) * 0.5 + 0.5;
+
+                    float amp = uWindStrength * (0.65 + 0.55 * gust);
+                    transformed.x += (branchSway * 0.28 + leafFlutter * 0.14 * tipWeight) * amp;
+                    transformed.z += (cos(uTime * 1.15 + worldPos.z * 0.48) * 0.24 + leafFlutter * 0.12 * tipWeight) * amp;
+                    transformed.y += sin(uTime * 3.6 + worldPos.x * 2.8) * 0.05 * tipWeight * amp;`
+                );
+            };
+
+            return mat;
+        }
+
+        // =====================================================================
+        // 6. GENERATORE PROCEDURALE DI ALBERI DECIDUI AD ALTA QUALITÀ
+        //    - Preset 'quercia': ispirato a quercia.jpg (tronco nodoso inclinato,
+        //      chioma imponente multilobata con rami bassi lateralmente sporgenti)
+        //    - Preset 'meadow': ispirato ad albero-folta-chioma.jpeg (tronco dritto
+        //      robusto, rami architettonici ben visibili sotto e tra i varchi)
+        // =====================================================================
+        const sharedClusterGeo = createCurvedFoliageClusterGeometry();
+
+        function createDeciduousTree(options) {
+            const {
+                name = 'Deciduous_Tree',
+                preset = 'quercia',
+                seed = 1001,
+                scale = 1.0,
+                barkMat,
+                foliageMat,
+                innerCanopyMat
+            } = options;
+
+            const rand = createPRNG(seed);
+            const treeGroup = new THREE.Group();
+            treeGroup.name = name;
+
+            const woodGeos = [];
+            const foliageAnchors = []; // { pos, dir, scale, shade }
+            const canopyLobes = [];    // { center, radius }
+
+            const isQuercia = preset === 'quercia';
+
+            // --- A. TRONCO PRINCIPALE + CONTRAFFORTI RADICALI ---
+            const trunkHeight = isQuercia ? 3.55 : 3.35;
+            const trunkBaseR = isQuercia ? 0.56 : 0.44;
+            const trunkTopR = isQuercia ? 0.30 : 0.25;
+            const leanX = isQuercia ? 0.36 : 0.05;
+            const leanZ = isQuercia ? -0.14 : 0.03;
+
+            const trunkPts = [
+                new THREE.Vector3(0, -0.06, 0),
+                new THREE.Vector3(leanX * 0.28, trunkHeight * 0.32, leanZ * 0.28),
+                new THREE.Vector3(leanX * 0.68, trunkHeight * 0.68, leanZ * 0.68),
+                new THREE.Vector3(leanX, trunkHeight, leanZ)
+            ];
+            woodGeos.push(buildTaperedBranchGeometry(trunkPts, trunkBaseR, trunkTopR, 20, 14, true));
+
+            // 5 Radici affioranti che afferrano il terreno attorno al tronco
+            const numRoots = 5;
+            for (let r = 0; r < numRoots; r++) {
+                const ang = (r / numRoots) * Math.PI * 2 + (rand() - 0.5) * 0.4;
+                const reach = trunkBaseR * (1.75 + rand() * 0.55);
+                const rootPts = [
+                    new THREE.Vector3(Math.cos(ang) * (trunkBaseR * 0.45), 0.55, Math.sin(ang) * (trunkBaseR * 0.45)),
+                    new THREE.Vector3(Math.cos(ang) * (reach * 0.62), 0.16, Math.sin(ang) * (reach * 0.62)),
+                    new THREE.Vector3(Math.cos(ang) * reach, -0.06, Math.sin(ang) * reach)
+                ];
+                woodGeos.push(buildTaperedBranchGeometry(rootPts, trunkBaseR * 0.34, 0.04, 10, 8, false));
+            }
+
+            // --- B. RAMIFICAZIONE RECURSIVA (PRIMARI, SECONDARI & TERZIARI) ---
+            function growLimb(startPos, dir, length, radius, depth, maxDepth, isLowerSideLimb = false) {
+                const dirNorm = dir.clone().normalize();
+                const perp = new THREE.Vector3().crossVectors(dirNorm, new THREE.Vector3(0, 1, 0));
+                if (perp.lengthSq() < 0.001) perp.set(1, 0, 0);
+                perp.normalize();
+                const perp2 = new THREE.Vector3().crossVectors(dirNorm, perp).normalize();
+
+                // Curvatura nodosa naturale lungo il ramo
+                const gnarl1 = (rand() - 0.5) * length * 0.18;
+                const gnarl2 = (rand() - 0.5) * length * 0.18;
+                const lift = isLowerSideLimb ? length * 0.06 : length * 0.08;
+
+                const mid1 = startPos.clone()
+                    .addScaledVector(dirNorm, length * 0.36)
+                    .addScaledVector(perp, gnarl1)
+                    .addScaledVector(perp2, gnarl2)
+                    .add(new THREE.Vector3(0, lift, 0));
+
+                const mid2 = startPos.clone()
+                    .addScaledVector(dirNorm, length * 0.72)
+                    .addScaledVector(perp, -gnarl1 * 0.7)
+                    .addScaledVector(perp2, gnarl2 * 0.8)
+                    .add(new THREE.Vector3(0, lift * 1.3, 0));
+
+                const endPos = startPos.clone()
+                    .addScaledVector(dirNorm, length)
+                    .add(new THREE.Vector3(0, lift * 0.8, 0));
+
+                const rNext = radius * 0.64;
+                const segs = depth === 0 ? 12 : (depth === 1 ? 8 : 6);
+                const radSegs = depth === 0 ? 9 : (depth === 1 ? 7 : 5);
+                woodGeos.push(buildTaperedBranchGeometry([startPos, mid1, mid2, endPos], radius, rNext, segs, radSegs, false));
+
+                if (depth >= maxDepth) {
+                    // Registra un lobo di chioma all'estremità del ramo terziario
+                    const lobeR = isQuercia ? (1.15 + rand() * 0.45) : (1.05 + rand() * 0.40);
+                    canopyLobes.push({ center: endPos.clone(), radius: lobeR });
+
+                    // Popola una nuvola sferica morbida di cluster fogliari intorno alla punta
+                    const numClusters = isQuercia ? 17 : 15;
+                    for (let c = 0; c < numClusters; c++) {
+                        // Distribuzione a guscio volumetrico (più densa sull'esterno del lobo)
+                        const theta = rand() * Math.PI * 2;
+                        const phi = Math.acos(2 * rand() - 1);
+                        const dist = lobeR * (0.42 + 0.62 * Math.cbrt(rand()));
+
+                        const offset = new THREE.Vector3(
+                            Math.sin(phi) * Math.cos(theta) * dist,
+                            Math.cos(phi) * dist * 0.84,
+                            Math.sin(phi) * Math.sin(theta) * dist
+                        );
+                        const clusterPos = endPos.clone().add(offset);
+                        const outward = offset.clone().normalize();
+                        if (outward.lengthSq() < 0.001) outward.set(0, 1, 0);
+
+                        // Gradiente cromatico: cime più luminose e calde, parte bassa più ombrosa
+                        const heightTint = THREE.MathUtils.clamp((clusterPos.y - 2.0) / 7.5, 0, 1);
+                        foliageAnchors.push({
+                            pos: clusterPos,
+                            dir: outward,
+                            scale: (0.86 + rand() * 0.42) * (isQuercia ? 1.04 : 0.96),
+                            heightTint
+                        });
+                    }
+                    return;
+                }
+
+                // Biforcazione in 2 o 3 sotto-rami
+                const numChildren = depth === 0 ? 3 : (rand() > 0.35 ? 3 : 2);
+                const baseAzimuth = rand() * Math.PI * 2;
+
+                for (let ch = 0; ch < numChildren; ch++) {
+                    const az = baseAzimuth + (ch / numChildren) * Math.PI * 2 + (rand() - 0.5) * 0.45;
+                    const spread = isQuercia ? (0.48 + rand() * 0.25) : (0.52 + rand() * 0.26);
+
+                    const childDir = dirNorm.clone()
+                        .multiplyScalar(Math.cos(spread))
+                        .addScaledVector(perp, Math.cos(az) * Math.sin(spread))
+                        .addScaledVector(perp2, Math.sin(az) * Math.sin(spread));
+
+                    // Tendenza fototropica verso l'alto e verso l'esterno
+                    childDir.y = Math.max(isLowerSideLimb ? 0.05 : 0.16, childDir.y + 0.14);
+                    childDir.normalize();
+
+                    const spawnT = 0.78 + rand() * 0.22;
+                    const spawnPos = startPos.clone().lerp(endPos, spawnT);
+                    const childLen = length * (0.68 + rand() * 0.16);
+                    const childRad = rNext * (0.86 + rand() * 0.12);
+
+                    growLimb(spawnPos, childDir, childLen, childRad, depth + 1, maxDepth, isLowerSideLimb);
+                }
+            }
+
+            if (isQuercia) {
+                // QUERCIA MEDITERRANEA (riferimento quercia.jpg):
+                // 1) Ramo basso laterale sinistro sporgente a ~2.1m di altezza
+                const lowStart = new THREE.Vector3(leanX * 0.58, 2.15, leanZ * 0.58);
+                growLimb(lowStart, new THREE.Vector3(-0.92, 0.26, 0.28), 2.15, 0.22, 0, 2, true);
+
+                // Secondo ramo medio-basso sul fianco destro/posteriore
+                const midLowStart = new THREE.Vector3(leanX * 0.75, 2.75, leanZ * 0.75);
+                growLimb(midLowStart, new THREE.Vector3(0.86, 0.34, -0.36), 2.10, 0.21, 0, 2, true);
+
+                // 2) Corona principale imponente a 5 branche primarie
+                const crownOrigin = new THREE.Vector3(leanX, trunkHeight - 0.12, leanZ);
+                const primaryConfigs = [
+                    { dir: new THREE.Vector3(-0.55, 0.76, 0.34), len: 2.45, rad: 0.26 },
+                    { dir: new THREE.Vector3(0.62, 0.70, 0.36), len: 2.40, rad: 0.25 },
+                    { dir: new THREE.Vector3(0.18, 0.82, -0.54), len: 2.50, rad: 0.26 },
+                    { dir: new THREE.Vector3(-0.48, 0.74, -0.46), len: 2.35, rad: 0.24 },
+                    { dir: new THREE.Vector3(0.04, 0.96, 0.08), len: 2.65, rad: 0.27 } // Cima alta monumentale
+                ];
+                primaryConfigs.forEach((cfg) => {
+                    growLimb(crownOrigin, cfg.dir, cfg.len, cfg.rad, 0, 2, false);
+                });
+            } else {
+                // ALBERO SOLITARIO DA PRATO A CHIOMA FOLTA (riferimento foto 2):
+                // Tronco dritto, rami architettonici ben aperti sotto la chioma con varchi di luce
+                const crownOrigin = new THREE.Vector3(leanX, trunkHeight - 0.15, leanZ);
+                const primaryConfigs = [
+                    { dir: new THREE.Vector3(-0.84, 0.44, 0.30), len: 2.35, rad: 0.22 },
+                    { dir: new THREE.Vector3(0.86, 0.42, 0.24), len: 2.40, rad: 0.22 },
+                    { dir: new THREE.Vector3(0.55, 0.54, -0.64), len: 2.30, rad: 0.21 },
+                    { dir: new THREE.Vector3(-0.58, 0.52, -0.62), len: 2.25, rad: 0.21 },
+                    { dir: new THREE.Vector3(-0.32, 0.84, 0.44), len: 2.35, rad: 0.22 },
+                    { dir: new THREE.Vector3(0.36, 0.82, -0.32), len: 2.35, rad: 0.22 }
+                ];
+                primaryConfigs.forEach((cfg) => {
+                    growLimb(crownOrigin, cfg.dir, cfg.len, cfg.rad, 0, 2, false);
+                });
+            }
+
+            // Unisci tutte le geometrie del tronco e dei rami in una singola mesh ottimizzata
+            const mergedWoodGeo = BufferGeometryUtils.mergeGeometries(woodGeos, false);
+            woodGeos.forEach((g) => g.dispose());
+            const woodMesh = new THREE.Mesh(mergedWoodGeo, barkMat);
+            woodMesh.castShadow = true;
+            woodMesh.receiveShadow = true;
+            woodMesh.name = `${name}_WoodSkeleton`;
+            treeGroup.add(woodMesh);
+
+            // --- C. NUCLEO INTERNO DI PROFONDITÀ DELLA CHIOMA (INNER FOLIAGE CORE) ---
+            // Sfere organiche compatte e scure all'interno dei lobi densi per dare corpo pieno
+            const coreParts = [];
+            const baseIco = new THREE.IcosahedronGeometry(1, 2);
+            const icoPos = baseIco.attributes.position;
+            for (let i = 0; i < icoPos.count; i++) {
+                const vx = icoPos.getX(i);
+                const vy = icoPos.getY(i);
+                const vz = icoPos.getZ(i);
+                const bump = 0.86 + 0.16 * Math.sin(vx * 5.0 + vy * 4.0) * Math.cos(vz * 5.0);
+                icoPos.setXYZ(i, vx * bump, vy * bump * 0.82, vz * bump);
+            }
+            const icoNonIdx = baseIco.toNonIndexed();
+            baseIco.dispose();
+            icoNonIdx.computeVertexNormals();
+
+            const coreFraction = isQuercia ? 0.56 : 0.44; // Più aperto nell'albero da prato per far intravedere i rami
+            canopyLobes.forEach((lobe) => {
+                const cGeo = icoNonIdx.clone();
+                const r = lobe.radius * coreFraction;
+                cGeo.scale(r, r, r);
+                cGeo.translate(lobe.center.x, lobe.center.y, lobe.center.z);
+                coreParts.push(cGeo);
+            });
+            icoNonIdx.dispose();
+
+            const mergedCoreGeo = BufferGeometryUtils.mergeGeometries(coreParts, false);
+            coreParts.forEach((g) => g.dispose());
+            const coreMesh = new THREE.Mesh(mergedCoreGeo, innerCanopyMat);
+            coreMesh.castShadow = true;
+            coreMesh.receiveShadow = true;
+            coreMesh.name = `${name}_InnerCanopyVolume`;
+            treeGroup.add(coreMesh);
+
+            // --- D. CENTINAIA DI CLUSTER FOGLIARI 3D CURVI (INSTANCED MESH) ---
+            const instFoliage = new THREE.InstancedMesh(sharedClusterGeo, foliageMat, foliageAnchors.length);
+            instFoliage.castShadow = true;
+            instFoliage.receiveShadow = true;
+            instFoliage.name = `${name}_FoliageClusters`;
+
+            const dummy = new THREE.Object3D();
+            const up = new THREE.Vector3(0, 1, 0);
+            const quat = new THREE.Quaternion();
+            const cInst = new THREE.Color();
+
+            const leafTints = [
+                new THREE.Color(0xdbe8c8), // Verde salvia soleggiato
+                new THREE.Color(0xeef5d8), // Verde germoglio luminoso
+                new THREE.Color(0xc2d6ae), // Verde bosco medio
+                new THREE.Color(0xb2c99e)  // Verde foglia profondo
+            ];
+
+            foliageAnchors.forEach((anc, idx) => {
+                dummy.position.copy(anc.pos);
+                quat.setFromUnitVectors(up, anc.dir);
+                dummy.quaternion.copy(quat);
+                dummy.rotateY(rand() * Math.PI * 2);
+
+                const s = anc.scale;
+                dummy.scale.set(s, s, s);
+                dummy.updateMatrix();
+                instFoliage.setMatrixAt(idx, dummy.matrix);
+
+                const baseTint = leafTints[Math.floor(rand() * leafTints.length)];
+                const sunBoost = 0.84 + anc.heightTint * 0.28 + (rand() - 0.5) * 0.10;
+                cInst.copy(baseTint).multiplyScalar(sunBoost);
+                instFoliage.setColorAt(idx, cInst);
+            });
+
+            instFoliage.instanceMatrix.needsUpdate = true;
+            if (instFoliage.instanceColor) instFoliage.instanceColor.needsUpdate = true;
+            treeGroup.add(instFoliage);
+
+            treeGroup.scale.setScalar(scale);
+            return treeGroup;
+        }
+
+        // =====================================================================
+        // 7. BASE DIORAMA PRATO & TERRA SMUSSATA + CIUFFI D'ERBA 3D
+        // =====================================================================
+        function createMeadowDioramaBase(radius, height, groundMat, grassCount, seed) {
+            const group = new THREE.Group();
+            group.name = 'Meadow_Diorama_Base';
+
+            const geo = new THREE.CylinderGeometry(radius, radius * 0.96, height, 84, 3);
+            const pos = geo.attributes.position;
+            const uv = geo.attributes.uv;
+
+            for (let i = 0; i < pos.count; i++) {
+                let x = pos.getX(i);
+                let y = pos.getY(i);
+                let z = pos.getZ(i);
+                const r = Math.hypot(x, z);
+                const ang = Math.atan2(z, x);
+
+                const organic = 1.0 + 0.022 * Math.sin(ang * 5.0) + 0.015 * Math.cos(ang * 8.0 + 1.1);
+                x *= organic;
+                z *= organic;
+
+                if (y > 0) {
+                    const edge = THREE.MathUtils.clamp((radius - r) / (radius * 0.12), 0, 1);
+                    const bevel = Math.pow(edge, 0.55);
+                    // Leggera collinetta erbosa al centro attorno alle radici
+                    const mound = Math.exp(-(r * r) / (radius * radius * 0.22)) * 0.14;
+                    const wave = (Math.sin(x * 0.9) * Math.cos(z * 0.9)) * 0.03 * bevel;
+                    y = (height * 0.5) * (0.72 + 0.28 * bevel) + (mound + wave) * bevel;
+                    uv.setXY(i, 0.5 + x / (radius * 2.02), 0.5 + z / (radius * 2.02));
+                }
+                pos.setXYZ(i, x, y, z);
+            }
+            geo.translate(0, -height * 0.5, 0);
+            geo.computeVertexNormals();
+
+            const disc = new THREE.Mesh(geo, groundMat);
+            disc.receiveShadow = true;
+            disc.castShadow = true;
+            disc.name = 'Meadow_Ground_Disc';
+            group.add(disc);
+
+            // Ciuffi d'erba 3D istanziati sul prato attorno al tronco
+            const rand = createPRNG(seed);
+            const blades = [];
+            for (let b = 0; b < 5; b++) {
+                const a = (b / 5) * Math.PI * 2 + rand() * 0.6;
+                const h = 0.22 + rand() * 0.18;
+                const g = new THREE.ConeGeometry(0.016, h, 3, 1);
+                g.translate(0, h * 0.5, 0);
+                g.rotateX(0.14 + rand() * 0.18);
+                g.rotateY(a);
+                const nonIdx = g.toNonIndexed();
+                g.dispose();
+                blades.push(nonIdx);
+            }
+            const tuftGeo = BufferGeometryUtils.mergeGeometries(blades, false);
+            blades.forEach((g) => g.dispose());
+
+            const grassMat = new THREE.MeshStandardMaterial({
+                color: 0x628c30,
+                roughness: 0.84,
+                metalness: 0.02
+            });
+
+            const instGrass = new THREE.InstancedMesh(tuftGeo, grassMat, grassCount);
+            instGrass.receiveShadow = true;
+            instGrass.name = 'Meadow_Grass_Blades';
+
+            const dummy = new THREE.Object3D();
+            const gCol = new THREE.Color();
+
+            for (let i = 0; i < grassCount; i++) {
+                const r = (0.12 + Math.sqrt(rand()) * 0.80) * radius;
+                const a = rand() * Math.PI * 2;
+                const gx = Math.cos(a) * r;
+                const gz = Math.sin(a) * r;
+                const moundY = Math.exp(-(r * r) / (radius * radius * 0.22)) * 0.12;
+
+                dummy.position.set(gx, moundY - 0.01, gz);
+                dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+                const s = 0.75 + rand() * 0.95;
+                dummy.scale.set(s, s * (0.8 + rand() * 0.6), s);
+                dummy.updateMatrix();
+                instGrass.setMatrixAt(i, dummy.matrix);
+
+                gCol.setHSL(0.24 + (rand() - 0.5) * 0.04, 0.48 + rand() * 0.16, 0.32 + rand() * 0.14);
+                instGrass.setColorAt(i, gCol);
+            }
+            instGrass.instanceMatrix.needsUpdate = true;
+            if (instGrass.instanceColor) instGrass.instanceColor.needsUpdate = true;
+            group.add(instGrass);
+
+            return group;
+        }
+
+        // =====================================================================
+        // 8. SETUP SCENA STUDIO 360° PURO (ZERO UI, CYCLORAMA FOTOGRAFICO)
+        // =====================================================================
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xcfd4dc);
+        scene.fog = new THREE.Fog(0xcfd4dc, 26, 72);
+
+        const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 200);
+        camera.position.set(11.2, 5.8, 12.6);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.06;
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        document.body.appendChild(renderer.domElement);
+
+        // Riflessi ambientali morbidi con RoomEnvironment
+        const pmremGenerator = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+        pmremGenerator.dispose();
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.enablePan = true;
+        controls.minPolarAngle = 0.08;
+        controls.maxPolarAngle = Math.PI / 2 - 0.03;
+        controls.minDistance = 4.2;
+        controls.maxDistance = 30.0;
+        controls.target.set(0, 4.35, 0);
+        controls.update();
+
+        // --- ILLUMINAZIONE DA STUDIO / ESTERNO SOLARE ---
+        const hemiLight = new THREE.HemisphereLight(0xf4f8ff, 0x4c6828, 0.92);
+        scene.add(hemiLight);
+
+        const keyLight = new THREE.DirectionalLight(0xfff5e4, 2.75);
+        keyLight.position.set(13.5, 17.5, 12.0);
+        keyLight.castShadow = true;
+        keyLight.shadow.mapSize.set(2048, 2048);
+        keyLight.shadow.camera.near = 2;
+        keyLight.shadow.camera.far = 48;
+        keyLight.shadow.camera.left = -10.5;
+        keyLight.shadow.camera.right = 10.5;
+        keyLight.shadow.camera.top = 12.5;
+        keyLight.shadow.camera.bottom = -8.5;
+        keyLight.shadow.bias = -0.0005;
+        keyLight.shadow.radius = 3.0;
+        scene.add(keyLight);
+
+        // Rim backlight per illuminare i bordi della chioma (efetto halo della foto 2)
+        const rimLight = new THREE.DirectionalLight(0xfff2cc, 1.85);
+        rimLight.position.set(-11.0, 9.5, -13.0);
+        scene.add(rimLight);
+
+        const cycloramaFloor = new THREE.Mesh(
+            new THREE.PlaneGeometry(180, 180),
+            new THREE.MeshStandardMaterial({
+                color: 0xcfd4dc,
+                roughness: 0.92,
+                metalness: 0.01
+            })
+        );
+        cycloramaFloor.rotation.x = -Math.PI / 2;
+        cycloramaFloor.position.y = -0.32;
+        cycloramaFloor.receiveShadow = true;
+        scene.add(cycloramaFloor);
+
+        // =====================================================================
+        // 9. ISTANZIAZIONE MATERIALI PBR & PRESET ALBERI (TASTI 1, 2, 3)
+        // =====================================================================
+        const barkTex = createOakBarkTextures();
+        const leafTex = createOakLeafSprigTextures();
+        const groundTex = createMeadowGroundTextures();
+
+        const barkMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            map: barkTex.map,
+            bumpMap: barkTex.bumpMap,
+            bumpScale: 0.038,
+            roughnessMap: barkTex.roughnessMap,
+            roughness: 0.92,
+            metalness: 0.02,
+            vertexColors: true
+        });
+
+        const foliageMaterial = createFoliageMaterial(leafTex);
+
+        const innerCanopyMaterial = new THREE.MeshStandardMaterial({
+            color: 0x223b16,
+            roughness: 0.92,
+            metalness: 0.0
+        });
+
+        const groundMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            map: groundTex.map,
+            bumpMap: groundTex.bumpMap,
+            bumpScale: 0.032,
+            roughness: 0.94,
+            metalness: 0.01
+        });
+
+        // --- MODO 1: QUERCIA MONUMENTALE MEDITERRANEA (Default) ---
+        const querciaScene = new THREE.Group();
+        querciaScene.name = 'Showcase_Quercia';
+        querciaScene.add(createMeadowDioramaBase(5.2, 0.32, groundMaterial, 420, 701));
+        const querciaTree = createDeciduousTree({
+            name: 'Oak_Tree_Quercia',
+            preset: 'quercia',
+            seed: 4401,
+            scale: 1.0,
+            barkMat: barkMaterial,
+            foliageMat: foliageMaterial,
+            innerCanopyMat: innerCanopyMaterial
+        });
+        querciaTree.position.y = 0.12;
+        querciaScene.add(querciaTree);
+        scene.add(querciaScene);
+
+        // --- MODO 2: ALBERO SOLITARIO DA PRATO A CHIOMA FOLTA ---
+        const meadowScene = new THREE.Group();
+        meadowScene.name = 'Showcase_Meadow_Broadleaf';
+        meadowScene.visible = false;
+        meadowScene.add(createMeadowDioramaBase(5.4, 0.32, groundMaterial, 520, 702));
+        const meadowTree = createDeciduousTree({
+            name: 'Meadow_Broadleaf_Tree',
+            preset: 'meadow',
+            seed: 8821,
+            scale: 1.0,
+            barkMat: barkMaterial,
+            foliageMat: foliageMaterial,
+            innerCanopyMat: innerCanopyMaterial
+        });
+        meadowTree.position.y = 0.12;
+        meadowScene.add(meadowTree);
+        scene.add(meadowScene);
+
+        // --- MODO 3: PICCOLO BOSCHETTO DI 3 ALBERI VARIATI ---
+        const groveScene = new THREE.Group();
+        groveScene.name = 'Showcase_Tree_Grove';
+        groveScene.visible = false;
+        groveScene.add(createMeadowDioramaBase(7.8, 0.34, groundMaterial, 760, 703));
+
+        const groveSpecs = [
+            { preset: 'quercia', seed: 1101, x: -2.15, z: -0.65, scale: 1.02, ry: 0.4 },
+            { preset: 'meadow', seed: 2202, x: 2.35, z: 0.55, scale: 0.94, ry: 2.1 },
+            { preset: 'meadow', seed: 3303, x: 0.15, z: -2.55, scale: 0.82, ry: 4.2 }
+        ];
+        groveSpecs.forEach((gs, idx) => {
+            const t = createDeciduousTree({
+                name: `Grove_Tree_${idx + 1}`,
+                preset: gs.preset,
+                seed: gs.seed,
+                scale: gs.scale,
+                barkMat: barkMaterial,
+                foliageMat: foliageMaterial,
+                innerCanopyMat: innerCanopyMaterial
+            });
+            t.position.set(gs.x, 0.08, gs.z);
+            t.rotation.y = gs.ry;
+            groveScene.add(t);
+        });
+        scene.add(groveScene);
+
+        // =====================================================================
+        // 10. CONTROLLI SILENZIOSI DA TASTIERA (1, 2, 3, W, L, Space, E)
+        // =====================================================================
+        let activeMode = 1;
+        let autoTurntable = false;
+
+        const camGoal = {
+            active: false,
+            pos: new THREE.Vector3(),
+            target: new THREE.Vector3()
+        };
+
+        function setTreeMode(mode) {
+            activeMode = mode;
+            querciaScene.visible = (mode === 1);
+            meadowScene.visible = (mode === 2);
+            groveScene.visible = (mode === 3);
+
+            if (mode === 1) {
+                camGoal.pos.set(11.2, 5.8, 12.6);
+                camGoal.target.set(0, 4.35, 0);
+            } else if (mode === 2) {
+                camGoal.pos.set(11.5, 5.6, 12.8);
+                camGoal.target.set(0, 4.25, 0);
+            } else {
+                camGoal.pos.set(15.2, 7.6, 16.8);
+                camGoal.target.set(0, 4.10, -0.4);
+            }
+            camGoal.active = true;
+        }
+
+        // Ciclo intensità vento (W): Brezza Gentile -> Vento Forte -> Calma
+        const windPresets = [0.22, 0.54, 0.0];
+        let windIdx = 0;
+
+        // Ciclo illuminazione (L): Studio Daylight -> Bright Summer Sun -> Golden Hour
+        const lightPresets = [
+            {
+                bg: 0xcfd4dc,
+                keyColor: 0xfff5e4, keyInt: 2.75, keyPos: [13.5, 17.5, 12.0],
+                rimColor: 0xfff2cc, rimInt: 1.85,
+                hemiSky: 0xf4f8ff, hemiGround: 0x4c6828, hemiInt: 0.92,
+                exposure: 1.06
+            },
+            {
+                bg: 0xd9e4f0,
+                keyColor: 0xfffef8, keyInt: 3.35, keyPos: [8.5, 22.0, 9.5],
+                rimColor: 0xffffff, rimInt: 2.15,
+                hemiSky: 0xdbeeff, hemiGround: 0x5c8232, hemiInt: 1.05,
+                exposure: 1.10
+            },
+            {
+                bg: 0xdcd2c2,
+                keyColor: 0xffc470, keyInt: 3.10, keyPos: [16.5, 7.5, 11.0],
+                rimColor: 0xffa640, rimInt: 2.35,
+                hemiSky: 0xffedd5, hemiGround: 0x4a5828, hemiInt: 0.85,
+                exposure: 1.08
+            }
+        ];
+        let lightIdx = 0;
+
+        function applyLightingPreset(idx) {
+            const p = lightPresets[idx];
+            scene.background.setHex(p.bg);
+            scene.fog.color.setHex(p.bg);
+            cycloramaFloor.material.color.setHex(p.bg);
+
+            keyLight.color.setHex(p.keyColor);
+            keyLight.intensity = p.keyInt;
+            keyLight.position.set(...p.keyPos);
+
+            rimLight.color.setHex(p.rimColor);
+            rimLight.intensity = p.rimInt;
+
+            hemiLight.color.setHex(p.hemiSky);
+            hemiLight.groundColor.setHex(p.hemiGround);
+            hemiLight.intensity = p.hemiInt;
+
+            renderer.toneMappingExposure = p.exposure;
+        }
+
+        function exportActiveTreeGLB() {
+            const exporter = new GLTFExporter();
+            const targetObj = activeMode === 1 ? querciaTree : (activeMode === 2 ? meadowTree : groveScene);
+            exporter.parse(
+                targetObj,
+                (result) => {
+                    const blob = new Blob([result], { type: 'model/gltf-binary' });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = 'oak_tree_3d.glb';
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                },
+                (err) => {
+                    console.error('Errore esportazione GLB:', err);
+                },
+                { binary: true }
+            );
+        }
+
+        controls.addEventListener('start', () => {
+            camGoal.active = false;
+        });
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                autoTurntable = !autoTurntable;
+                return;
+            }
+            const k = e.key.toLowerCase();
+            if (k === '1') setTreeMode(1);
+            else if (k === '2') setTreeMode(2);
+            else if (k === '3') setTreeMode(3);
+            else if (k === 'w') {
+                windIdx = (windIdx + 1) % windPresets.length;
+                windUniforms.uWindStrength.value = windPresets[windIdx];
+            } else if (k === 'l') {
+                lightIdx = (lightIdx + 1) % lightPresets.length;
+                applyLightingPreset(lightIdx);
+            } else if (k === 'e') {
+                exportActiveTreeGLB();
+            }
+        });
+
+        // =====================================================================
+        // 11. LOOP DI RENDERING 60FPS
+        // =====================================================================
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = Math.min(clock.getDelta(), 0.05);
+            windUniforms.uTime.value += dt;
+
+            if (autoTurntable) {
+                const activeGroup = activeMode === 1 ? querciaScene : (activeMode === 2 ? meadowScene : groveScene);
+                activeGroup.rotation.y += dt * 0.24;
+            }
+
+            if (camGoal.active) {
+                camera.position.lerp(camGoal.pos, Math.min(1, dt * 5.0));
+                controls.target.lerp(camGoal.target, Math.min(1, dt * 5.0));
+                if (camera.position.distanceTo(camGoal.pos) < 0.02) {
+                    camGoal.active = false;
+                }
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        window.onload = function () {
+            animate();
+        };
+    </script>
+</body>
+</html>

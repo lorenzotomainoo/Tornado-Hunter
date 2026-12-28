@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
+# Duplicate root audio copies (active assets live in public/assets/audio/)
+/SUONO_TEMPESTA.mp3
+/SUONO_MACCHINA.mp3

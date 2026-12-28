@@ -1,0 +1,1699 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Fattoria Americana 3D — Granaio & Silo (Studio 360°)</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background-color: #d2d7df;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            outline: none;
+            touch-action: none;
+        }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+        import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+        import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+        import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
+
+        // =====================================================================
+        // 1. PRNG DETERMINISTICO PER TEXTURE E DETTAGLI ORGANICI COERENTI
+        // =====================================================================
+        function createPRNG(seed) {
+            let s = seed >>> 0;
+            return function () {
+                s = (s + 0x6D2B79F5) >>> 0;
+                let t = Math.imul(s ^ (s >>> 15), 1 | s);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+
+        // =====================================================================
+        // 2. TEXTURE PBR PROCEDURALI AD ALTA RISOLUZIONE (1024x1024)
+        //    - Assi di legno rosso fienile invecchiato (Barn Red #8c211b)
+        //    - Lamiera grecata zincata con cristalli di zinco e rivetti
+        //    - Pietra di campo / calcestruzzo per fondamenta
+        //    - Terreno diorama (terra battuta, ghiaia e prato perimetrale)
+        // =====================================================================
+        function createBarnWoodTextures() {
+            const size = 1024;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            const rough = document.createElement('canvas');
+            rough.width = rough.height = size;
+            const rctx = rough.getContext('2d');
+
+            const rand = createPRNG(1892);
+            const numPlanks = 16;
+            const plankW = size / numPlanks;
+
+            for (let p = 0; p < numPlanks; p++) {
+                const x0 = p * plankW;
+                // Leggera variazione tonale per ogni tavola di legno
+                const hue = 3 + (rand() - 0.5) * 4;
+                const sat = 65 + (rand() - 0.5) * 10;
+                const light = 31 + (rand() - 0.5) * 6;
+
+                actx.fillStyle = `hsl(${hue}, ${sat}%, ${light}%)`;
+                actx.fillRect(x0, 0, plankW, size);
+
+                const bBase = 148 + Math.floor((rand() - 0.5) * 26);
+                bctx.fillStyle = `rgb(${bBase},${bBase},${bBase})`;
+                bctx.fillRect(x0, 0, plankW, size);
+
+                const rBase = 185 + Math.floor((rand() - 0.5) * 28);
+                rctx.fillStyle = `rgb(${rBase},${rBase},${rBase})`;
+                rctx.fillRect(x0, 0, plankW, size);
+
+                // Venature longitudinali del legno + micro-screpolature vernice
+                for (let g = 0; g < 48; g++) {
+                    const gx = x0 + rand() * plankW;
+                    const gw = 0.8 + rand() * 2.4;
+                    const isDark = rand() > 0.45;
+                    actx.fillStyle = isDark ? 'rgba(38, 8, 6, 0.14)' : 'rgba(185, 72, 58, 0.11)';
+                    actx.fillRect(gx, 0, gw, size);
+
+                    bctx.fillStyle = isDark ? 'rgba(95, 95, 95, 0.22)' : 'rgba(195, 195, 195, 0.18)';
+                    bctx.fillRect(gx, 0, gw, size);
+
+                    rctx.fillStyle = isDark ? 'rgba(220, 220, 220, 0.22)' : 'rgba(155, 155, 155, 0.20)';
+                    rctx.fillRect(gx, 0, gw, size);
+                }
+
+                // Nodi del legno occasionali
+                if (rand() > 0.45) {
+                    const kx = x0 + plankW * (0.25 + rand() * 0.5);
+                    const ky = rand() * size;
+                    const krx = 3 + rand() * 4;
+                    const kry = 10 + rand() * 16;
+                    actx.fillStyle = 'rgba(42, 10, 8, 0.35)';
+                    actx.beginPath();
+                    actx.ellipse(kx, ky, krx, kry, 0, 0, Math.PI * 2);
+                    actx.fill();
+
+                    bctx.fillStyle = 'rgba(70, 70, 70, 0.45)';
+                    bctx.beginPath();
+                    bctx.ellipse(kx, ky, krx, kry, 0, 0, Math.PI * 2);
+                    bctx.fill();
+                }
+
+                // Scanalatura verticale tra una tavola e l'altra + listello coprigiunto
+                actx.fillStyle = 'rgba(28, 6, 5, 0.72)';
+                actx.fillRect(x0, 0, 3.5, size);
+
+                bctx.fillStyle = '#202020';
+                bctx.fillRect(x0, 0, 4.0, size);
+
+                rctx.fillStyle = '#f0f0f0';
+                rctx.fillRect(x0, 0, 4.0, size);
+            }
+
+            // Leggera patina polverosa verso il basso
+            const dirtGrad = actx.createLinearGradient(0, size * 0.72, 0, size);
+            dirtGrad.addColorStop(0, 'rgba(92, 74, 56, 0.0)');
+            dirtGrad.addColorStop(1, 'rgba(92, 74, 56, 0.22)');
+            actx.fillStyle = dirtGrad;
+            actx.fillRect(0, size * 0.72, size, size * 0.28);
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.wrapS = map.wrapT = THREE.RepeatWrapping;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bump);
+            bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+            bumpMap.anisotropy = 8;
+
+            const roughnessMap = new THREE.CanvasTexture(rough);
+            roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+            roughnessMap.anisotropy = 8;
+
+            return { map, bumpMap, roughnessMap };
+        }
+
+        function createGalvanizedMetalTextures(mode = 'roof') {
+            const size = 1024;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            const rough = document.createElement('canvas');
+            rough.width = rough.height = size;
+            const rctx = rough.getContext('2d');
+
+            const rand = createPRNG(mode === 'roof' ? 7711 : 4499);
+
+            // Base zinco metallico
+            actx.fillStyle = mode === 'roof' ? '#9fa7b0' : '#b2bac4';
+            actx.fillRect(0, 0, size, size);
+            bctx.fillStyle = '#808080';
+            bctx.fillRect(0, 0, size, size);
+            rctx.fillStyle = '#787878';
+            rctx.fillRect(0, 0, size, size);
+
+            // Cristalli di zincatura (zinc spangle)
+            for (let i = 0; i < 3800; i++) {
+                const x = rand() * size;
+                const y = rand() * size;
+                const r = 2 + rand() * 8;
+                const bright = rand() > 0.5;
+                actx.fillStyle = bright ? 'rgba(235, 240, 246, 0.14)' : 'rgba(110, 118, 128, 0.14)';
+                actx.beginPath();
+                actx.moveTo(x, y - r);
+                actx.lineTo(x + r * 0.86, y + r * 0.5);
+                actx.lineTo(x - r * 0.86, y + r * 0.5);
+                actx.closePath();
+                actx.fill();
+
+                rctx.fillStyle = bright ? 'rgba(92, 92, 92, 0.22)' : 'rgba(165, 165, 165, 0.22)';
+                rctx.fillRect(x - r * 0.5, y - r * 0.5, r, r);
+            }
+
+            if (mode === 'roof') {
+                // Nervature verticali standing-seam / grecate del tetto
+                const ribs = 24;
+                const ribStep = size / ribs;
+                for (let i = 0; i < ribs; i++) {
+                    const rx = i * ribStep;
+                    const grad = actx.createLinearGradient(rx, 0, rx + ribStep, 0);
+                    grad.addColorStop(0.0, 'rgba(65, 72, 80, 0.42)');
+                    grad.addColorStop(0.14, 'rgba(245, 248, 252, 0.48)');
+                    grad.addColorStop(0.32, 'rgba(155, 163, 172, 0.10)');
+                    grad.addColorStop(0.85, 'rgba(145, 152, 162, 0.08)');
+                    grad.addColorStop(1.0, 'rgba(65, 72, 80, 0.38)');
+                    actx.fillStyle = grad;
+                    actx.fillRect(rx, 0, ribStep, size);
+
+                    const bGrad = bctx.createLinearGradient(rx, 0, rx + ribStep, 0);
+                    bGrad.addColorStop(0.0, '#303030');
+                    bGrad.addColorStop(0.15, '#f4f4f4');
+                    bGrad.addColorStop(0.32, '#787878');
+                    bGrad.addColorStop(1.0, '#404040');
+                    bctx.fillStyle = bGrad;
+                    bctx.fillRect(rx, 0, ribStep, size);
+                }
+
+                // Leggera ossidazione ambrata sulle giunzioni orizzontali
+                [size * 0.33, size * 0.67].forEach((hy) => {
+                    actx.fillStyle = 'rgba(122, 84, 52, 0.22)';
+                    actx.fillRect(0, hy - 3, size, 6);
+                    bctx.fillStyle = '#454545';
+                    bctx.fillRect(0, hy - 2, size, 4);
+                });
+            } else {
+                // Pannelli imbullonati orizzontali e verticali del silo
+                const rows = 8;
+                const cols = 12;
+                const rowH = size / rows;
+                const colW = size / cols;
+
+                for (let r = 0; r < rows; r++) {
+                    const y0 = r * rowH;
+                    // Ondulazione orizzontale sottile
+                    for (let sub = 0; sub < 4; sub++) {
+                        const sy = y0 + (sub / 4) * rowH;
+                        bctx.fillStyle = sub % 2 === 0 ? 'rgba(215,215,215,0.45)' : 'rgba(65,65,65,0.45)';
+                        bctx.fillRect(0, sy, size, rowH / 8);
+                    }
+                    // Giunzione orizzontale + fila di rivetti
+                    actx.fillStyle = 'rgba(68, 74, 82, 0.55)';
+                    actx.fillRect(0, y0, size, 4);
+                    bctx.fillStyle = '#282828';
+                    bctx.fillRect(0, y0, size, 4);
+
+                    for (let bx = 8; bx < size; bx += 24) {
+                        actx.fillStyle = 'rgba(235, 240, 245, 0.65)';
+                        actx.beginPath();
+                        actx.arc(bx, y0 + 8, 2.2, 0, Math.PI * 2);
+                        actx.fill();
+
+                        bctx.fillStyle = '#ffffff';
+                        bctx.beginPath();
+                        bctx.arc(bx, y0 + 8, 2.4, 0, Math.PI * 2);
+                        bctx.fill();
+                    }
+                }
+
+                for (let c = 0; c < cols; c++) {
+                    const x0 = c * colW;
+                    actx.fillStyle = 'rgba(72, 78, 86, 0.45)';
+                    actx.fillRect(x0, 0, 3, size);
+                    bctx.fillStyle = '#323232';
+                    bctx.fillRect(x0, 0, 3, size);
+                }
+            }
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.wrapS = map.wrapT = THREE.RepeatWrapping;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bump);
+            bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+            bumpMap.anisotropy = 8;
+
+            const roughnessMap = new THREE.CanvasTexture(rough);
+            roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+            roughnessMap.anisotropy = 8;
+
+            return { map, bumpMap, roughnessMap };
+        }
+
+        function createStoneFoundationTextures() {
+            const size = 512;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            actx.fillStyle = '#6e6a63';
+            actx.fillRect(0, 0, size, size);
+            bctx.fillStyle = '#404040';
+            bctx.fillRect(0, 0, size, size);
+
+            const rand = createPRNG(5501);
+            const rows = 6;
+            const rowH = size / rows;
+
+            for (let r = 0; r < rows; r++) {
+                let x = (r % 2) * -38;
+                const y = r * rowH;
+                while (x < size) {
+                    const w = 58 + rand() * 54;
+                    const lum = 104 + Math.floor((rand() - 0.5) * 36);
+                    const warm = Math.floor((rand() - 0.5) * 14);
+                    actx.fillStyle = `rgb(${lum + warm}, ${lum}, ${lum - warm})`;
+                    actx.beginPath();
+                    actx.roundRect(x + 3, y + 3, w - 6, rowH - 6, 8);
+                    actx.fill();
+
+                    const bLum = 155 + Math.floor((rand() - 0.5) * 65);
+                    bctx.fillStyle = `rgb(${bLum}, ${bLum}, ${bLum})`;
+                    bctx.beginPath();
+                    bctx.roundRect(x + 3, y + 3, w - 6, rowH - 6, 8);
+                    bctx.fill();
+
+                    x += w;
+                }
+            }
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.wrapS = map.wrapT = THREE.RepeatWrapping;
+            map.repeat.set(4, 1);
+
+            const bumpMap = new THREE.CanvasTexture(bump);
+            bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+            bumpMap.repeat.set(4, 1);
+
+            return { map, bumpMap };
+        }
+
+        function createFarmyardGroundTextures() {
+            const size = 1024;
+            const albedo = document.createElement('canvas');
+            albedo.width = albedo.height = size;
+            const actx = albedo.getContext('2d');
+
+            const bump = document.createElement('canvas');
+            bump.width = bump.height = size;
+            const bctx = bump.getContext('2d');
+
+            const cx = size * 0.5;
+            const cy = size * 0.5;
+
+            // 1. Anello erboso naturale esterno
+            actx.fillStyle = '#5c7238';
+            actx.fillRect(0, 0, size, size);
+            bctx.fillStyle = '#808080';
+            bctx.fillRect(0, 0, size, size);
+
+            // 2. Cortile centrale in terra battuta e ghiaia con sfumatura organica
+            const yardGrad = actx.createRadialGradient(cx, cy, size * 0.14, cx, cy, size * 0.43);
+            yardGrad.addColorStop(0.0, '#7a6852');
+            yardGrad.addColorStop(0.62, '#6f5e49');
+            yardGrad.addColorStop(0.84, '#64663f');
+            yardGrad.addColorStop(1.0, 'rgba(92, 114, 56, 0.0)');
+            actx.fillStyle = yardGrad;
+            actx.fillRect(0, 0, size, size);
+
+            // Vialetto di ghiaia chiara davanti alle porte principali del granaio (+Z)
+            const pathGrad = actx.createLinearGradient(cx, cy, cx, size);
+            pathGrad.addColorStop(0.0, 'rgba(138, 126, 108, 0.65)');
+            pathGrad.addColorStop(1.0, 'rgba(138, 126, 108, 0.45)');
+            actx.fillStyle = pathGrad;
+            actx.beginPath();
+            actx.moveTo(cx - 72, cy + 40);
+            actx.lineTo(cx + 72, cy + 40);
+            actx.lineTo(cx + 125, size);
+            actx.lineTo(cx - 125, size);
+            actx.closePath();
+            actx.fill();
+
+            const rand = createPRNG(9912);
+            // Sassolini, fili d'erba e micro-dettagli del suolo
+            for (let i = 0; i < 14000; i++) {
+                const x = rand() * size;
+                const y = rand() * size;
+                const distNorm = Math.hypot(x - cx, y - cy) / (size * 0.5);
+                const r = 1.0 + rand() * 3.8;
+
+                if (distNorm > 0.68 && rand() > 0.25) {
+                    // Zona prato
+                    actx.fillStyle = rand() > 0.5 ? 'rgba(72, 96, 38, 0.36)' : 'rgba(116, 138, 62, 0.30)';
+                    bctx.fillStyle = 'rgba(165, 165, 165, 0.28)';
+                } else {
+                    // Zona terra battuta / ghiaia
+                    actx.fillStyle = rand() > 0.5 ? 'rgba(154, 140, 120, 0.32)' : 'rgba(66, 54, 42, 0.34)';
+                    bctx.fillStyle = rand() > 0.5 ? 'rgba(205, 205, 205, 0.36)' : 'rgba(55, 55, 55, 0.36)';
+                }
+                actx.beginPath();
+                actx.arc(x, y, r, 0, Math.PI * 2);
+                actx.fill();
+
+                bctx.beginPath();
+                bctx.arc(x, y, r, 0, Math.PI * 2);
+                bctx.fill();
+            }
+
+            const map = new THREE.CanvasTexture(albedo);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.anisotropy = 8;
+
+            const bumpMap = new THREE.CanvasTexture(bump);
+            bumpMap.anisotropy = 8;
+
+            return { map, bumpMap };
+        }
+
+        // =====================================================================
+        // 3. COSTRUTTORE COMPLETO DELLA FATTORIA AMERICANA ('American_Farm_3D')
+        // =====================================================================
+        export function createAmericanFarmstead() {
+            const farmRoot = new THREE.Group();
+            farmRoot.name = 'American_Farm_3D';
+
+            // --- MATERIALI PBR ---
+            const barnWoodTex = createBarnWoodTextures();
+            barnWoodTex.map.repeat.set(2.5, 1.5);
+            barnWoodTex.bumpMap.repeat.set(2.5, 1.5);
+            barnWoodTex.roughnessMap.repeat.set(2.5, 1.5);
+
+            const barnRedMat = new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                map: barnWoodTex.map,
+                bumpMap: barnWoodTex.bumpMap,
+                bumpScale: 0.025,
+                roughnessMap: barnWoodTex.roughnessMap,
+                roughness: 0.82,
+                metalness: 0.04
+            });
+
+            const crispWhiteTrimMat = new THREE.MeshStandardMaterial({
+                color: 0xf3efe6,
+                roughness: 0.62,
+                metalness: 0.04
+            });
+
+            const weatheredTimberMat = new THREE.MeshStandardMaterial({
+                color: 0x5c4632,
+                roughness: 0.88,
+                metalness: 0.03
+            });
+
+            const interiorWoodMat = new THREE.MeshStandardMaterial({
+                color: 0x3b2a1c,
+                roughness: 0.92,
+                metalness: 0.02,
+                side: THREE.DoubleSide
+            });
+
+            const roofMetalTex = createGalvanizedMetalTextures('roof');
+            roofMetalTex.map.repeat.set(3, 2);
+            roofMetalTex.bumpMap.repeat.set(3, 2);
+            roofMetalTex.roughnessMap.repeat.set(3, 2);
+
+            const roofGalvMat = new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                map: roofMetalTex.map,
+                bumpMap: roofMetalTex.bumpMap,
+                bumpScale: 0.022,
+                roughnessMap: roofMetalTex.roughnessMap,
+                roughness: 0.44,
+                metalness: 0.78
+            });
+
+            const siloMetalTex = createGalvanizedMetalTextures('silo');
+            siloMetalTex.map.repeat.set(3, 2.5);
+            siloMetalTex.bumpMap.repeat.set(3, 2.5);
+            siloMetalTex.roughnessMap.repeat.set(3, 2.5);
+
+            const siloGalvMat = new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                map: siloMetalTex.map,
+                bumpMap: siloMetalTex.bumpMap,
+                bumpScale: 0.018,
+                roughnessMap: siloMetalTex.roughnessMap,
+                roughness: 0.36,
+                metalness: 0.86
+            });
+
+            const darkIronMat = new THREE.MeshStandardMaterial({
+                color: 0x22252a,
+                roughness: 0.48,
+                metalness: 0.82
+            });
+
+            const stoneTex = createStoneFoundationTextures();
+            const stoneFoundationMat = new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                map: stoneTex.map,
+                bumpMap: stoneTex.bumpMap,
+                bumpScale: 0.032,
+                roughness: 0.90,
+                metalness: 0.03
+            });
+
+            const concreteMat = new THREE.MeshStandardMaterial({
+                color: 0x9aa0a6,
+                roughness: 0.88,
+                metalness: 0.04
+            });
+
+            const windowGlassMat = new THREE.MeshPhysicalMaterial({
+                color: 0x16222c,
+                emissive: 0xffb347,
+                emissiveIntensity: 0.28,
+                roughness: 0.08,
+                metalness: 0.12,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.06
+            });
+
+            const warmLanternMat = new THREE.MeshStandardMaterial({
+                color: 0xfff3d1,
+                emissive: 0xff9d2e,
+                emissiveIntensity: 2.4,
+                roughness: 0.2
+            });
+
+            const hayAccentMat = new THREE.MeshStandardMaterial({
+                color: 0xdcb860,
+                roughness: 0.88,
+                metalness: 0.02
+            });
+
+            // Helper rapido per mesh con ombre
+            function addPart(parent, geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, name = '') {
+                const m = new THREE.Mesh(geo, mat);
+                m.position.set(x, y, z);
+                m.rotation.set(rx, ry, rz);
+                m.castShadow = true;
+                m.receiveShadow = true;
+                if (name) m.name = name;
+                parent.add(m);
+                return m;
+            }
+
+            // =================================================================
+            // A. TERRENO DIORAMA CIRCOLARE SMUSSATO (BASE 360°)
+            // =================================================================
+            const groundGroup = new THREE.Group();
+            groundGroup.name = 'Farmyard_Terrain_Base';
+            farmRoot.add(groundGroup);
+
+            const groundTex = createFarmyardGroundTextures();
+            const groundMat = new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                map: groundTex.map,
+                bumpMap: groundTex.bumpMap,
+                bumpScale: 0.03,
+                roughness: 0.94,
+                metalness: 0.01
+            });
+
+            const groundRadius = 9.2;
+            const groundHeight = 0.34;
+            const groundGeo = new THREE.CylinderGeometry(groundRadius, groundRadius * 0.96, groundHeight, 84, 3);
+            const gPos = groundGeo.attributes.position;
+            const gUv = groundGeo.attributes.uv;
+
+            for (let i = 0; i < gPos.count; i++) {
+                let x = gPos.getX(i);
+                let y = gPos.getY(i);
+                let z = gPos.getZ(i);
+                const r = Math.hypot(x, z);
+                const ang = Math.atan2(z, x);
+
+                const organic = 1.0 + 0.018 * Math.sin(ang * 5.0) + 0.012 * Math.cos(ang * 9.0);
+                x *= organic;
+                z *= organic;
+
+                if (y > 0) {
+                    const edge = THREE.MathUtils.clamp((groundRadius - r) / (groundRadius * 0.09), 0, 1);
+                    const bevel = Math.pow(edge, 0.55);
+                    const microUndulation = (Math.sin(x * 0.7) * Math.cos(z * 0.7)) * 0.025 * bevel;
+                    y = (groundHeight * 0.5) * (0.72 + 0.28 * bevel) + microUndulation;
+                    // UV planari dall'alto per allineare perfettamente il vialetto davanti al granaio
+                    gUv.setXY(i, 0.5 + x / (groundRadius * 2.02), 0.5 + z / (groundRadius * 2.02));
+                }
+                gPos.setXYZ(i, x, y, z);
+            }
+            groundGeo.translate(0, -groundHeight * 0.5, 0);
+            groundGeo.computeVertexNormals();
+
+            const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+            groundMesh.receiveShadow = true;
+            groundMesh.castShadow = true;
+            groundMesh.name = 'Farmyard_Ground_Disc';
+            groundGroup.add(groundMesh);
+
+            // =================================================================
+            // B. GRANAIO ROSSO AMERICANO CON TETTO GAMBREL ('Gambrel_Barn')
+            // =================================================================
+            const barnGroup = new THREE.Group();
+            barnGroup.name = 'Gambrel_Barn';
+            barnGroup.position.set(-1.35, 0, -0.35);
+            farmRoot.add(barnGroup);
+
+            // Dimensioni principali del granaio
+            const barnW = 5.4;      // Larghezza X (-2.7 .. +2.7)
+            const barnL = 7.4;      // Lunghezza Z (-3.7 .. +3.7)
+            const foundH = 0.42;    // Altezza zoccolo in pietra
+            const eaveY = 3.45;     // Quota grondaia
+            const knuckleX = 1.92;  // Ginocchio del tetto gambrel
+            const knuckleY = 5.18;
+            const ridgeY = 6.08;    // Colmo del tetto gambrel
+
+            // 1. Zoccolo di fondazione smussato in pietra di campo
+            addPart(
+                barnGroup,
+                new RoundedBoxGeometry(barnW + 0.16, foundH + 0.04, barnL + 0.16, 4, 0.045),
+                stoneFoundationMat,
+                0, foundH * 0.5 - 0.02, 0,
+                0, 0, 0,
+                'Barn_Stone_Foundation'
+            );
+
+            // Soglia di ingresso in calcestruzzo smussato davanti alle porte (+Z e -Z)
+            addPart(barnGroup, new RoundedBoxGeometry(2.55, 0.14, 0.55, 3, 0.025), concreteMat, 0, 0.06, barnL * 0.5 + 0.25);
+            addPart(barnGroup, new RoundedBoxGeometry(2.55, 0.14, 0.55, 3, 0.025), concreteMat, 0, 0.06, -barnL * 0.5 - 0.25);
+
+            // 2. Pareti laterali esterne (X = ±2.7)
+            const sideWallH = eaveY - foundH;
+            [-1, 1].forEach((side) => {
+                addPart(
+                    barnGroup,
+                    new RoundedBoxGeometry(0.18, sideWallH, barnL, 3, 0.025),
+                    barnRedMat,
+                    side * (barnW * 0.5 - 0.09), foundH + sideWallH * 0.5, 0,
+                    0, 0, 0,
+                    side > 0 ? 'Barn_Wall_East' : 'Barn_Wall_West'
+                );
+            });
+
+            // 3. Pareti frontale (+Z) e posteriore (-Z) con apertura centrale (larghezza 2.24m)
+            //    per far vedere l'interno quando si aprono le porte scorrevoli!
+            const doorOpeningW = 2.24;
+            const doorOpeningH = 2.68;
+            const sidePierW = (barnW - doorOpeningW) * 0.5;
+
+            [-1, 1].forEach((endSign) => {
+                const zWall = endSign * (barnL * 0.5 - 0.09);
+
+                // Pilastri laterali del fronte/retro
+                [-1, 1].forEach((sx) => {
+                    addPart(
+                        barnGroup,
+                        new RoundedBoxGeometry(sidePierW, sideWallH, 0.18, 3, 0.025),
+                        barnRedMat,
+                        sx * (doorOpeningW * 0.5 + sidePierW * 0.5),
+                        foundH + sideWallH * 0.5,
+                        zWall
+                    );
+                });
+
+                // Architrave sopra il portone
+                const headerH = eaveY - (foundH + doorOpeningH);
+                if (headerH > 0.02) {
+                    addPart(
+                        barnGroup,
+                        new RoundedBoxGeometry(doorOpeningW + 0.04, headerH, 0.18, 3, 0.02),
+                        barnRedMat,
+                        0, foundH + doorOpeningH + headerH * 0.5, zWall
+                    );
+                }
+
+                // Timpano Gambrel triangolare/poligonale superiore
+                const gableShape = new THREE.Shape();
+                gableShape.moveTo(-barnW * 0.5, eaveY - 0.02);
+                gableShape.lineTo(barnW * 0.5, eaveY - 0.02);
+                gableShape.lineTo(knuckleX, knuckleY);
+                gableShape.lineTo(0, ridgeY);
+                gableShape.lineTo(-knuckleX, knuckleY);
+                gableShape.closePath();
+
+                const gableGeo = new THREE.ExtrudeGeometry(gableShape, {
+                    depth: 0.16,
+                    bevelEnabled: true,
+                    bevelSegments: 2,
+                    steps: 1,
+                    bevelSize: 0.015,
+                    bevelThickness: 0.015
+                });
+                gableGeo.translate(0, 0, -0.08);
+                // Mappatura UV coerente per le assi verticali sul timpano
+                const gUvAttr = gableGeo.attributes.uv;
+                const gPosAttr = gableGeo.attributes.position;
+                for (let i = 0; i < gPosAttr.count; i++) {
+                    gUvAttr.setXY(i, (gPosAttr.getX(i) + barnW * 0.5) / 2.2, gPosAttr.getY(i) / 2.2);
+                }
+
+                const gableMesh = new THREE.Mesh(gableGeo, barnRedMat);
+                gableMesh.position.z = zWall;
+                gableMesh.castShadow = true;
+                gableMesh.receiveShadow = true;
+                barnGroup.add(gableMesh);
+
+                // Cornici angolari verticali bianche smussate (Corner Boards)
+                [-1, 1].forEach((sx) => {
+                    addPart(
+                        barnGroup,
+                        new RoundedBoxGeometry(0.15, sideWallH + 0.04, 0.22, 3, 0.02),
+                        crispWhiteTrimMat,
+                        sx * (barnW * 0.5 - 0.04), foundH + sideWallH * 0.5, zWall
+                    );
+                });
+
+                // Cornice bianca perimetrale attorno al portone principale
+                addPart(barnGroup, new RoundedBoxGeometry(0.11, doorOpeningH + 0.08, 0.23, 3, 0.018), crispWhiteTrimMat, -doorOpeningW * 0.5, foundH + doorOpeningH * 0.5, zWall);
+                addPart(barnGroup, new RoundedBoxGeometry(0.11, doorOpeningH + 0.08, 0.23, 3, 0.018), crispWhiteTrimMat, doorOpeningW * 0.5, foundH + doorOpeningH * 0.5, zWall);
+                addPart(barnGroup, new RoundedBoxGeometry(doorOpeningW + 0.22, 0.12, 0.23, 3, 0.018), crispWhiteTrimMat, 0, foundH + doorOpeningH + 0.03, zWall);
+            });
+
+            // 4. Interno realistico del granaio (pavimento assi, pilastri, soppalco fieno & lanterna)
+            const interiorGroup = new THREE.Group();
+            interiorGroup.name = 'Barn_Interior';
+            barnGroup.add(interiorGroup);
+
+            // Pavimento interno
+            addPart(interiorGroup, new THREE.BoxGeometry(barnW - 0.36, 0.08, barnL - 0.36), interiorWoodMat, 0, foundH + 0.02, 0);
+            // Soppalco fienile (Hayloft) sulle due navate laterali
+            [-1.85, 1.85].forEach((lx) => {
+                addPart(interiorGroup, new THREE.BoxGeometry(1.45, 0.14, barnL - 0.4), interiorWoodMat, lx, 3.25, 0);
+                // Balle di fieno stivate sul soppalco interno
+                addPart(interiorGroup, new RoundedBoxGeometry(1.15, 0.65, 1.4, 4, 0.06), hayAccentMat, lx, 3.64, 1.2);
+                addPart(interiorGroup, new RoundedBoxGeometry(1.15, 0.65, 1.4, 4, 0.06), hayAccentMat, lx, 3.64, -1.1);
+            });
+            // Travi verticali interne
+            [-1.25, 1.25].forEach((px) => {
+                [-2.2, 0, 2.2].forEach((pz) => {
+                    addPart(interiorGroup, new THREE.BoxGeometry(0.16, 3.1, 0.16), weatheredTimberMat, px, foundH + 1.55, pz);
+                });
+            });
+            // Lanterna calda sospesa al centro dell'androne
+            addPart(interiorGroup, new THREE.CylinderGeometry(0.012, 0.012, 0.75, 8), darkIronMat, 0, 3.55, 0.8);
+            addPart(interiorGroup, new THREE.CylinderGeometry(0.11, 0.09, 0.22, 12), warmLanternMat, 0, 3.12, 0.8);
+            const barnInteriorLight = new THREE.PointLight(0xffa43b, 2.8, 7.5, 1.6);
+            barnInteriorLight.position.set(0, 3.05, 0.8);
+            interiorGroup.add(barnInteriorLight);
+
+            // 5. Porte scorrevoli doppie frontali e posteriori con X-Brace e binario superiore
+            function buildSlidingDoorPair(zSign, namePrefix) {
+                const pairGroup = new THREE.Group();
+                pairGroup.name = namePrefix;
+                const zDoor = zSign * (barnL * 0.5 + 0.06);
+                const doorW = doorOpeningW * 0.5 + 0.04;
+                const doorH = doorOpeningH + 0.02;
+                const doorY = foundH + doorH * 0.5;
+
+                // Binario superiore in acciaio + staffe + mantovana bianca
+                const trackY = foundH + doorOpeningH + 0.22;
+                addPart(pairGroup, new RoundedBoxGeometry(barnW - 0.35, 0.06, 0.07, 2, 0.015), darkIronMat, 0, trackY, zDoor + zSign * 0.05);
+                addPart(pairGroup, new RoundedBoxGeometry(barnW - 0.25, 0.14, 0.14, 3, 0.02), crispWhiteTrimMat, 0, trackY + 0.08, zDoor + zSign * 0.04);
+
+                const doors = [];
+                [-1, 1].forEach((side) => {
+                    const door = new THREE.Group();
+                    const closedX = side * (doorW * 0.5 - 0.01);
+                    door.position.set(closedX, doorY, zDoor);
+
+                    // Pannello principale in legno rosso
+                    addPart(door, new RoundedBoxGeometry(doorW, doorH, 0.075, 3, 0.018), barnRedMat, 0, 0, 0);
+
+                    // Telaio perimetrale bianco smussato
+                    const frameThick = 0.095;
+                    const frameDepth = 0.095;
+                    addPart(door, new RoundedBoxGeometry(doorW, frameThick, frameDepth, 2, 0.012), crispWhiteTrimMat, 0, doorH * 0.5 - frameThick * 0.5, 0);
+                    addPart(door, new RoundedBoxGeometry(doorW, frameThick, frameDepth, 2, 0.012), crispWhiteTrimMat, 0, -doorH * 0.5 + frameThick * 0.5, 0);
+                    addPart(door, new RoundedBoxGeometry(doorW, frameThick * 0.85, frameDepth, 2, 0.012), crispWhiteTrimMat, 0, 0.05, 0);
+                    addPart(door, new RoundedBoxGeometry(frameThick, doorH, frameDepth, 2, 0.012), crispWhiteTrimMat, -doorW * 0.5 + frameThick * 0.5, 0, 0);
+                    addPart(door, new RoundedBoxGeometry(frameThick, doorH, frameDepth, 2, 0.012), crispWhiteTrimMat, doorW * 0.5 - frameThick * 0.5, 0, 0);
+
+                    // Rinforzi diagonali bianchi a "X" (Crossbucks) nei riquadri inferiore e superiore
+                    const diagAngle = Math.atan2(doorH * 0.44, doorW - 0.18);
+                    const diagLen = Math.hypot(doorW - 0.18, doorH * 0.44);
+                    [-0.66, 0.72].forEach((offsetY) => {
+                        [-1, 1].forEach((dSign) => {
+                            addPart(
+                                door,
+                                new RoundedBoxGeometry(diagLen, 0.075, 0.088, 2, 0.01),
+                                crispWhiteTrimMat,
+                                0, offsetY, 0,
+                                0, 0, dSign * diagAngle
+                            );
+                        });
+                    });
+
+                    // Maniglia in ferro battuto e carrucole superiori
+                    addPart(door, new RoundedBoxGeometry(0.035, 0.22, 0.05, 2, 0.01), darkIronMat, -side * (doorW * 0.36), -0.08, zSign * 0.06);
+                    [-0.32, 0.32].forEach((rx) => {
+                        addPart(door, new RoundedBoxGeometry(0.06, 0.22, 0.04, 2, 0.01), darkIronMat, rx, doorH * 0.5 + 0.10, zSign * 0.045);
+                        addPart(door, new THREE.CylinderGeometry(0.045, 0.045, 0.03, 14), darkIronMat, rx, doorH * 0.5 + 0.20, zSign * 0.05, Math.PI / 2, 0, 0);
+                    });
+
+                    pairGroup.add(door);
+                    doors.push({ mesh: door, closedX, openX: closedX + side * (doorW * 0.94) });
+                });
+
+                barnGroup.add(pairGroup);
+                return doors;
+            }
+
+            const frontDoors = buildSlidingDoorPair(1, 'Front_Sliding_Doors');
+            const rearDoors = buildSlidingDoorPair(-1, 'Rear_Sliding_Doors');
+
+            // 6. Portello superiore del fienile (Hayloft Door) + Hay-Hood sporgente + Carrucola
+            const loftGroup = new THREE.Group();
+            loftGroup.name = 'Hayloft_Gable_Assembly';
+            barnGroup.add(loftGroup);
+
+            const frontZ = barnL * 0.5 + 0.05;
+            // Cornice e portello del fienile al secondo livello (+Z)
+            addPart(loftGroup, new RoundedBoxGeometry(1.16, 1.32, 0.14, 3, 0.02), crispWhiteTrimMat, 0, 4.35, frontZ);
+            addPart(loftGroup, new RoundedBoxGeometry(0.98, 1.14, 0.16, 3, 0.018), barnRedMat, 0, 4.35, frontZ + 0.01);
+            // X-brace bianco sul portello superiore
+            const loftDiag = Math.atan2(1.04, 0.88);
+            const loftLen = Math.hypot(0.88, 1.04);
+            [-1, 1].forEach((ds) => {
+                addPart(loftGroup, new RoundedBoxGeometry(loftLen, 0.06, 0.17, 2, 0.01), crispWhiteTrimMat, 0, 4.35, frontZ + 0.015, 0, 0, ds * loftDiag);
+            });
+
+            // Trave a I in ferro sporgente + puleggia per issare le balle di fieno
+            addPart(loftGroup, new RoundedBoxGeometry(0.08, 0.12, 0.92, 2, 0.015), darkIronMat, 0, 5.56, frontZ + 0.34);
+            addPart(loftGroup, new THREE.CylinderGeometry(0.11, 0.11, 0.04, 18), darkIronMat, 0, 5.42, frontZ + 0.68, 0, 0, Math.PI / 2);
+            addPart(loftGroup, new THREE.CylinderGeometry(0.01, 0.01, 0.45, 8), weatheredTimberMat, 0, 5.20, frontZ + 0.68);
+
+            // 7. Finestre multi-riquadro (laterali e sui timpani)
+            function buildBarnWindow(x, y, z, ry, w = 0.76, h = 0.96) {
+                const win = new THREE.Group();
+                win.position.set(x, y, z);
+                win.rotation.y = ry;
+
+                // Cornice esterna bianca smussata + davanzale
+                addPart(win, new RoundedBoxGeometry(w + 0.16, h + 0.16, 0.10, 3, 0.02), crispWhiteTrimMat, 0, 0, 0);
+                addPart(win, new RoundedBoxGeometry(w + 0.24, 0.07, 0.15, 3, 0.018), crispWhiteTrimMat, 0, -h * 0.5 - 0.07, 0.02);
+                // Vetro scuro con leggero bagliore caldo interno
+                addPart(win, new THREE.BoxGeometry(w, h, 0.04), windowGlassMat, 0, 0, 0.01);
+                // Montanti inglesi (6 riquadri: 2 colonne x 3 righe)
+                addPart(win, new THREE.BoxGeometry(0.032, h, 0.06), crispWhiteTrimMat, 0, 0, 0.025);
+                addPart(win, new THREE.BoxGeometry(w, 0.032, 0.06), crispWhiteTrimMat, 0, h * 0.17, 0.025);
+                addPart(win, new THREE.BoxGeometry(w, 0.032, 0.06), crispWhiteTrimMat, 0, -h * 0.17, 0.025);
+
+                barnGroup.add(win);
+            }
+
+            // Finestre laterali su entrambi i lati del granaio (4 per lato)
+            [-2.2, -0.75, 0.75, 2.2].forEach((wz) => {
+                buildBarnWindow(barnW * 0.5 + 0.01, 2.05, wz, Math.PI * 0.5);
+                buildBarnWindow(-barnW * 0.5 - 0.01, 2.05, wz, -Math.PI * 0.5);
+            });
+            // Finestre sui timpani anteriori e posteriori
+            [-1.78, 1.78].forEach((wx) => {
+                buildBarnWindow(wx, 2.05, barnL * 0.5 + 0.01, 0, 0.72, 0.92);
+                buildBarnWindow(wx, 2.05, -barnL * 0.5 - 0.01, Math.PI, 0.72, 0.92);
+            });
+            // Finestra alta sul timpano posteriore (-Z)
+            buildBarnWindow(0, 4.45, -barnL * 0.5 - 0.01, Math.PI, 0.88, 1.04);
+
+            // 8. Tetto Gambrel (4 falde spezzate) + Colmo + Rafter Tails + Hay-Hood
+            const roofGroup = new THREE.Group();
+            roofGroup.name = 'Gambrel_Roof_Assembly';
+            barnGroup.add(roofGroup);
+
+            const overhangX = 0.34;
+            const overhangZ = 0.38;
+            const roofLenZ = barnL + overhangZ * 2;
+
+            // Calcolo esatto delle due falde per lato (lower steep pitch + upper shallow pitch)
+            const lowerP1 = new THREE.Vector2(barnW * 0.5 + overhangX, eaveY - 0.22);
+            const lowerP2 = new THREE.Vector2(knuckleX, knuckleY);
+            const lowerLen = lowerP1.distanceTo(lowerP2) + 0.06;
+            const lowerAngle = Math.atan2(lowerP2.y - lowerP1.y, lowerP1.x - lowerP2.x);
+            const lowerMidX = (lowerP1.x + lowerP2.x) * 0.5;
+            const lowerMidY = (lowerP1.y + lowerP2.y) * 0.5;
+
+            const upperP1 = new THREE.Vector2(knuckleX, knuckleY);
+            const upperP2 = new THREE.Vector2(0, ridgeY);
+            const upperLen = upperP1.distanceTo(upperP2) + 0.06;
+            const upperAngle = Math.atan2(upperP2.y - upperP1.y, upperP1.x - upperP2.x);
+            const upperMidX = (upperP1.x + upperP2.x) * 0.5;
+            const upperMidY = (upperP1.y + upperP2.y) * 0.5;
+
+            [-1, 1].forEach((side) => {
+                // Falda inferiore ripida
+                addPart(
+                    roofGroup,
+                    new RoundedBoxGeometry(lowerLen, 0.11, roofLenZ, 3, 0.025),
+                    roofGalvMat,
+                    side * lowerMidX, lowerMidY + 0.04, 0,
+                    0, 0, -side * lowerAngle
+                );
+                // Sottotetto bianco di gronda (soffit/fascia)
+                addPart(
+                    roofGroup,
+                    new RoundedBoxGeometry(lowerLen - 0.04, 0.05, roofLenZ - 0.04, 2, 0.012),
+                    crispWhiteTrimMat,
+                    side * lowerMidX, lowerMidY - 0.02, 0,
+                    0, 0, -side * lowerAngle
+                );
+
+                // Falda superiore dolce
+                addPart(
+                    roofGroup,
+                    new RoundedBoxGeometry(upperLen, 0.11, roofLenZ, 3, 0.025),
+                    roofGalvMat,
+                    side * upperMidX, upperMidY + 0.04, 0,
+                    0, 0, -side * upperAngle
+                );
+                addPart(
+                    roofGroup,
+                    new RoundedBoxGeometry(upperLen - 0.04, 0.05, roofLenZ - 0.04, 2, 0.012),
+                    crispWhiteTrimMat,
+                    side * upperMidX, upperMidY - 0.02, 0,
+                    0, 0, -side * upperAngle
+                );
+
+                // Scossalina al ginocchio (knuckle flashing)
+                addPart(
+                    roofGroup,
+                    new RoundedBoxGeometry(0.16, 0.06, roofLenZ + 0.02, 2, 0.015),
+                    roofGalvMat,
+                    side * knuckleX, knuckleY + 0.08, 0
+                );
+
+                // Travetti a vista (Rafter Tails) sotto entrambe le gronde
+                for (let rz = -barnL * 0.5; rz <= barnL * 0.5; rz += 0.61) {
+                    addPart(
+                        roofGroup,
+                        new RoundedBoxGeometry(0.36, 0.09, 0.065, 2, 0.012),
+                        crispWhiteTrimMat,
+                        side * (barnW * 0.5 + 0.14), eaveY - 0.16, rz,
+                        0, 0, -side * lowerAngle
+                    );
+                }
+            });
+
+            // Scossalina di colmo (Ridge Cap)
+            addPart(roofGroup, new RoundedBoxGeometry(0.28, 0.09, roofLenZ + 0.04, 3, 0.025), roofGalvMat, 0, ridgeY + 0.09, 0);
+
+            // Cappuccio sporgente del fienile (Hay-Hood) sul fronte (+Z)
+            [-1, 1].forEach((side) => {
+                addPart(
+                    roofGroup,
+                    new RoundedBoxGeometry(1.15, 0.09, 0.85, 3, 0.02),
+                    roofGalvMat,
+                    side * 0.52, ridgeY - 0.14, barnL * 0.5 + 0.48,
+                    0, 0, -side * upperAngle
+                );
+            });
+
+            // 9. Cupola Ventilata sul Tetto + Segnavento Metallico con Galletto
+            const cupolaGroup = new THREE.Group();
+            cupolaGroup.name = 'Roof_Cupola_Weathervane';
+            cupolaGroup.position.set(0, ridgeY + 0.05, 0);
+            roofGroup.add(cupolaGroup);
+
+            // Base smussata bianca
+            addPart(cupolaGroup, new RoundedBoxGeometry(1.16, 0.36, 1.16, 4, 0.03), crispWhiteTrimMat, 0, 0.16, 0);
+            // Corpo centrale con persiane di ventilazione (louvers)
+            addPart(cupolaGroup, new RoundedBoxGeometry(1.02, 0.62, 1.02, 3, 0.025), crispWhiteTrimMat, 0, 0.62, 0);
+            // Lamelle persiane su tutti e 4 i lati della cupola
+            for (let ly = 0.42; ly <= 0.82; ly += 0.075) {
+                addPart(cupolaGroup, new THREE.BoxGeometry(0.72, 0.03, 1.06), weatheredTimberMat, 0, ly, 0, 0.35, 0, 0);
+                addPart(cupolaGroup, new THREE.BoxGeometry(1.06, 0.03, 0.72), weatheredTimberMat, 0, ly, 0, 0, 0, 0.35);
+            }
+            // Tetto a padiglione della cupola in lamiera zincata
+            const cupolaRoof = new THREE.Mesh(new THREE.ConeGeometry(0.92, 0.62, 4), roofGalvMat);
+            cupolaRoof.position.y = 1.24;
+            cupolaRoof.rotation.y = Math.PI * 0.25;
+            cupolaRoof.castShadow = true;
+            cupolaGroup.add(cupolaRoof);
+
+            // Segnavento (Weathervane) con punti cardinali N/S/E/W e freccia
+            const vaneGroup = new THREE.Group();
+            vaneGroup.name = 'Weathervane_Spinner';
+            vaneGroup.position.y = 1.54;
+            cupolaGroup.add(vaneGroup);
+
+            addPart(vaneGroup, new THREE.CylinderGeometry(0.015, 0.022, 0.68, 10), darkIronMat, 0, 0.32, 0);
+            addPart(vaneGroup, new THREE.SphereGeometry(0.045, 14, 12), darkIronMat, 0, 0.34, 0);
+            // Barre cardinali
+            addPart(vaneGroup, new THREE.BoxGeometry(0.46, 0.014, 0.014), darkIronMat, 0, 0.44, 0);
+            addPart(vaneGroup, new THREE.BoxGeometry(0.014, 0.014, 0.46), darkIronMat, 0, 0.44, 0);
+            // Freccia segnavento superiore + sagoma galletto
+            addPart(vaneGroup, new THREE.BoxGeometry(0.56, 0.018, 0.018), darkIronMat, 0, 0.62, 0);
+            const arrowTip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.12, 4), darkIronMat);
+            arrowTip.position.set(0.30, 0.62, 0);
+            arrowTip.rotation.z = -Math.PI * 0.5;
+            vaneGroup.add(arrowTip);
+            addPart(vaneGroup, new RoundedBoxGeometry(0.14, 0.12, 0.015, 2, 0.005), darkIronMat, -0.22, 0.62, 0);
+            addPart(vaneGroup, new RoundedBoxGeometry(0.14, 0.14, 0.015, 2, 0.005), darkIronMat, 0.02, 0.71, 0);
+
+            // 10. Tettoia laterale annessa (Side Lean-To Equipment Shed sul lato Ovest -X)
+            const leanToGroup = new THREE.Group();
+            leanToGroup.name = 'Side_LeanTo_Shed';
+            barnGroup.add(leanToGroup);
+
+            const shedW = 2.05;
+            const shedL = 5.2;
+            const shedX = -barnW * 0.5 - shedW * 0.5;
+            // Pavimento in ghiaia/calcestruzzo della tettoia
+            addPart(leanToGroup, new RoundedBoxGeometry(shedW + 0.15, 0.16, shedL + 0.15, 3, 0.03), concreteMat, shedX, 0.08, -0.2);
+            // Parete posteriore chiusa della tettoia
+            addPart(leanToGroup, new RoundedBoxGeometry(shedW, 2.35, 0.16, 3, 0.02), barnRedMat, shedX, 1.32, -0.2 - shedL * 0.5 + 0.08);
+            // 4 Pilastri in legno massello con basamenti in pietra
+            [-2.65, -1.0, 0.65, 2.25].forEach((pz) => {
+                addPart(leanToGroup, new RoundedBoxGeometry(0.24, 0.34, 0.24, 3, 0.025), stoneFoundationMat, -barnW * 0.5 - shedW + 0.14, 0.17, pz);
+                addPart(leanToGroup, new RoundedBoxGeometry(0.15, 2.15, 0.15, 3, 0.02), weatheredTimberMat, -barnW * 0.5 - shedW + 0.14, 1.38, pz);
+            });
+            // Trave di banchina longitudinale
+            addPart(leanToGroup, new RoundedBoxGeometry(0.16, 0.18, shedL + 0.1, 3, 0.02), crispWhiteTrimMat, -barnW * 0.5 - shedW + 0.14, 2.48, -0.2);
+            // Falda inclinata in lamiera zincata della tettoia
+            addPart(
+                leanToGroup,
+                new RoundedBoxGeometry(shedW + 0.38, 0.09, shedL + 0.42, 3, 0.02),
+                roofGalvMat,
+                shedX - 0.08, 2.86, -0.2,
+                0, 0, 0.33
+            );
+            // Balle di fieno riparate sotto la tettoia
+            addPart(leanToGroup, new RoundedBoxGeometry(1.15, 0.62, 1.25, 4, 0.06), hayAccentMat, shedX + 0.15, 0.47, -1.5);
+            addPart(leanToGroup, new RoundedBoxGeometry(1.15, 0.62, 1.25, 4, 0.06), hayAccentMat, shedX + 0.15, 1.08, -1.5);
+
+            // =================================================================
+            // C. SILO AGRICOLO IN ACCIAIO ZINCATO ('Galvanized_Grain_Silo')
+            // =================================================================
+            const siloGroup = new THREE.Group();
+            siloGroup.name = 'Galvanized_Grain_Silo';
+            siloGroup.position.set(2.95, 0, -1.25);
+            farmRoot.add(siloGroup);
+
+            const siloRadius = 1.48;
+            const siloWallH = 7.45;
+            const siloBaseH = 0.48;
+
+            // 1. Basamento ottagonale/circolare in calcestruzzo smussato
+            addPart(
+                siloGroup,
+                new THREE.CylinderGeometry(siloRadius + 0.16, siloRadius + 0.22, siloBaseH, 36),
+                concreteMat,
+                0, siloBaseH * 0.5, 0,
+                0, 0, 0,
+                'Silo_Concrete_Pad'
+            );
+
+            // 2. Corpo cilindrico in acciaio zincato imbullonato
+            const siloCylinder = addPart(
+                siloGroup,
+                new THREE.CylinderGeometry(siloRadius, siloRadius, siloWallH, 48, 1),
+                siloGalvMat,
+                0, siloBaseH + siloWallH * 0.5, 0,
+                0, 0, 0,
+                'Silo_Galvanized_Body'
+            );
+
+            // Anelli strutturali di irrigidimento (wind rings) lungo tutta l'altezza
+            for (let ry = siloBaseH + 0.85; ry < siloBaseH + siloWallH; ry += 0.92) {
+                const ring = new THREE.Mesh(new THREE.TorusGeometry(siloRadius + 0.015, 0.022, 8, 48), siloGalvMat);
+                ring.rotation.x = Math.PI * 0.5;
+                ring.position.y = ry;
+                ring.castShadow = true;
+                siloGroup.add(ring);
+            }
+
+            // Portelli di ispezione impilati lungo lo scivolo frontale del silo
+            for (let dy = siloBaseH + 0.65; dy < siloBaseH + siloWallH - 0.5; dy += 0.92) {
+                addPart(siloGroup, new RoundedBoxGeometry(0.56, 0.68, 0.10, 3, 0.018), darkIronMat, 0, dy, siloRadius + 0.02);
+                addPart(siloGroup, new RoundedBoxGeometry(0.46, 0.58, 0.12, 3, 0.015), siloGalvMat, 0, dy, siloRadius + 0.03);
+            }
+
+            // 3. Cupola semisferica a spicchi (Ribbed Dome Roof) + Sfiatatoio sommitale
+            const domeBaseY = siloBaseH + siloWallH;
+            const domeMesh = new THREE.Mesh(
+                new THREE.SphereGeometry(siloRadius + 0.03, 40, 20, 0, Math.PI * 2, 0, Math.PI * 0.48),
+                siloGalvMat
+            );
+            domeMesh.position.y = domeBaseY;
+            domeMesh.scale.set(1, 0.86, 1);
+            domeMesh.castShadow = true;
+            domeMesh.receiveShadow = true;
+            domeMesh.name = 'Silo_Dome_Roof';
+            siloGroup.add(domeMesh);
+
+            // Costolature radiali a rilievo sulla cupola del silo
+            const numDomeRibs = 16;
+            for (let r = 0; r < numDomeRibs; r++) {
+                const ang = (r / numDomeRibs) * Math.PI * 2;
+                const ribCurvePts = [];
+                for (let s = 0; s <= 10; s++) {
+                    const phi = (s / 10) * (Math.PI * 0.47);
+                    const rr = Math.sin(phi) * (siloRadius + 0.045);
+                    const yy = domeBaseY + Math.cos(phi) * (siloRadius * 0.86) + 0.015;
+                    ribCurvePts.push(new THREE.Vector3(Math.cos(ang) * rr, yy, Math.sin(ang) * rr));
+                }
+                const ribGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ribCurvePts), 12, 0.016, 5, false);
+                const ribMesh = new THREE.Mesh(ribGeo, siloGalvMat);
+                ribMesh.castShadow = true;
+                siloGroup.add(ribMesh);
+            }
+
+            // Torretta di ventilazione centrale in cima alla cupola
+            const domeApexY = domeBaseY + siloRadius * 0.86;
+            addPart(siloGroup, new THREE.CylinderGeometry(0.24, 0.28, 0.26, 20), siloGalvMat, 0, domeApexY + 0.08, 0);
+            const capCone = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.18, 20), siloGalvMat);
+            capCone.position.y = domeApexY + 0.26;
+            capCone.castShadow = true;
+            siloGroup.add(capCone);
+
+            // 4. Scala esterna in acciaio con gabbia di protezione circolare (Safety Cage)
+            const ladderGroup = new THREE.Group();
+            ladderGroup.name = 'Silo_Safety_Ladder';
+            siloGroup.add(ladderGroup);
+
+            const ladderX = siloRadius + 0.22;
+            const ladderTopY = domeBaseY + 0.35;
+            // Due montanti verticali
+            [-0.18, 0.18].forEach((lz) => {
+                addPart(ladderGroup, new THREE.CylinderGeometry(0.018, 0.018, ladderTopY - 0.4, 8), darkIronMat, ladderX, (ladderTopY + 0.4) * 0.5, lz);
+            });
+            // Pioli orizzontali
+            for (let py = 0.65; py <= ladderTopY - 0.15; py += 0.30) {
+                addPart(ladderGroup, new THREE.CylinderGeometry(0.012, 0.012, 0.36, 6), darkIronMat, ladderX, py, 0, Math.PI * 0.5, 0, 0);
+            }
+            // Cerchi della gabbia di sicurezza a partire da 2.2m di quota
+            for (let cy = 2.35; cy <= ladderTopY; cy += 0.78) {
+                const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.014, 8, 22, Math.PI * 1.35), darkIronMat);
+                hoop.rotation.x = Math.PI * 0.5;
+                hoop.rotation.z = -Math.PI * 0.675;
+                hoop.position.set(ladderX + 0.24, cy, 0);
+                hoop.castShadow = true;
+                ladderGroup.add(hoop);
+            }
+            // Barre verticali della gabbia
+            [-0.32, 0, 0.32].forEach((bz) => {
+                const bx = ladderX + 0.24 + Math.sqrt(Math.max(0, 0.34 * 0.34 - bz * bz));
+                addPart(ladderGroup, new THREE.CylinderGeometry(0.011, 0.011, ladderTopY - 2.35, 6), darkIronMat, bx, (ladderTopY + 2.35) * 0.5, bz);
+            });
+
+            // 5. Tubo di caricamento insilato (Blower Pipe) che sale e curva fino all'apice
+            const pipePts = [
+                new THREE.Vector3(-siloRadius - 0.24, 0.45, 0.32),
+                new THREE.Vector3(-siloRadius - 0.24, domeBaseY - 0.15, 0.32),
+                new THREE.Vector3(-siloRadius * 0.72, domeBaseY + 0.72, 0.22),
+                new THREE.Vector3(-0.22, domeApexY + 0.14, 0.06)
+            ];
+            const blowerPipeGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pipePts), 36, 0.085, 14, false);
+            const blowerPipe = new THREE.Mesh(blowerPipeGeo, siloGalvMat);
+            blowerPipe.castShadow = true;
+            blowerPipe.name = 'Silo_Blower_Pipe';
+            siloGroup.add(blowerPipe);
+
+            // 6. Tunnel/locale foraggiamento coperto che collega il granaio al silo
+            const feedRoom = new THREE.Group();
+            feedRoom.name = 'Barn_Silo_Connector';
+            farmRoot.add(feedRoom);
+
+            addPart(feedRoom, new RoundedBoxGeometry(1.55, 0.36, 1.85, 3, 0.03), stoneFoundationMat, 1.48, 0.18, -1.25);
+            addPart(feedRoom, new RoundedBoxGeometry(1.55, 2.25, 1.75, 3, 0.03), barnRedMat, 1.48, 1.46, -1.25);
+            addPart(feedRoom, new RoundedBoxGeometry(0.12, 2.25, 0.12, 2, 0.015), crispWhiteTrimMat, 1.48, 1.46, -0.36);
+            addPart(feedRoom, new RoundedBoxGeometry(0.12, 2.25, 0.12, 2, 0.015), crispWhiteTrimMat, 1.48, 1.46, -2.14);
+            // Tetto a due falde del locale collegamento
+            [-1, 1].forEach((side) => {
+                addPart(
+                    feedRoom,
+                    new RoundedBoxGeometry(1.68, 0.08, 1.15, 3, 0.02),
+                    roofGalvMat,
+                    1.48, 2.82, -1.25 + side * 0.48,
+                    side * 0.42, 0, 0
+                );
+            });
+
+            // =================================================================
+            // D. MULINO A VENTO AMERICANO A TRALICCIO ('Farm_Windmill')
+            // =================================================================
+            const windmillGroup = new THREE.Group();
+            windmillGroup.name = 'American_Farm_Windmill';
+            windmillGroup.position.set(4.55, 0, 2.15);
+            farmRoot.add(windmillGroup);
+
+            const towerH = 6.25;
+            const baseSpread = 0.62;
+            const topSpread = 0.14;
+
+            // 4 gambe inclinate a traliccio in acciaio zincato
+            const legCorners = [
+                [1, 1], [1, -1], [-1, -1], [-1, 1]
+            ];
+            legCorners.forEach(([sx, sz]) => {
+                const pBot = new THREE.Vector3(sx * baseSpread, 0.0, sz * baseSpread);
+                const pTop = new THREE.Vector3(sx * topSpread, towerH, sz * topSpread);
+                const dir = new THREE.Vector3().subVectors(pTop, pBot);
+                const len = dir.length();
+                const mid = new THREE.Vector3().addVectors(pBot, pTop).multiplyScalar(0.5);
+
+                const leg = new THREE.Mesh(new THREE.BoxGeometry(0.055, len, 0.055), siloGalvMat);
+                leg.position.copy(mid);
+                leg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+                leg.castShadow = true;
+                windmillGroup.add(leg);
+            });
+
+            // Traverse orizzontali e diagonali a X lungo la torre
+            const levels = 5;
+            for (let l = 0; l < levels; l++) {
+                const t0 = l / levels;
+                const t1 = (l + 1) / levels;
+                const y0 = t0 * towerH;
+                const y1 = t1 * towerH;
+                const s0 = THREE.MathUtils.lerp(baseSpread, topSpread, t0);
+                const s1 = THREE.MathUtils.lerp(baseSpread, topSpread, t1);
+
+                // Cornice orizzontale
+                if (l > 0) {
+                    addPart(windmillGroup, new THREE.BoxGeometry(s0 * 2, 0.035, 0.035), siloGalvMat, 0, y0, s0);
+                    addPart(windmillGroup, new THREE.BoxGeometry(s0 * 2, 0.035, 0.035), siloGalvMat, 0, y0, -s0);
+                    addPart(windmillGroup, new THREE.BoxGeometry(0.035, 0.035, s0 * 2), siloGalvMat, s0, y0, 0);
+                    addPart(windmillGroup, new THREE.BoxGeometry(0.035, 0.035, s0 * 2), siloGalvMat, -s0, y0, 0);
+                }
+
+                // Diagonali a X sulle 4 facce
+                const diagSpan = Math.hypot(s0 + s1, y1 - y0);
+                const tiltZ = Math.atan2(s0 + s1, y1 - y0);
+                [-1, 1].forEach((faceSign) => {
+                    const midS = (s0 + s1) * 0.5;
+                    const midY = (y0 + y1) * 0.5;
+                    addPart(windmillGroup, new THREE.CylinderGeometry(0.011, 0.011, diagSpan, 6), siloGalvMat, 0, midY, faceSign * midS, 0, 0, tiltZ);
+                    addPart(windmillGroup, new THREE.CylinderGeometry(0.011, 0.011, diagSpan, 6), siloGalvMat, 0, midY, faceSign * midS, 0, 0, -tiltZ);
+                    addPart(windmillGroup, new THREE.CylinderGeometry(0.011, 0.011, diagSpan, 6), siloGalvMat, faceSign * midS, midY, 0, tiltZ, 0, 0);
+                    addPart(windmillGroup, new THREE.CylinderGeometry(0.011, 0.011, diagSpan, 6), siloGalvMat, faceSign * midS, midY, 0, -tiltZ, 0, 0);
+                });
+            }
+
+            // Piattaforma di manutenzione superiore + asta pompa centrale
+            addPart(windmillGroup, new RoundedBoxGeometry(0.76, 0.05, 0.76, 2, 0.01), weatheredTimberMat, 0, towerH - 0.55, 0);
+            addPart(windmillGroup, new THREE.CylinderGeometry(0.02, 0.02, towerH + 0.35, 8), darkIronMat, 0, (towerH + 0.35) * 0.5, 0);
+
+            // Testa girevole del mulino + Timone di coda (Tail Vane) + Ruota multi-pala
+            const windmillHead = new THREE.Group();
+            windmillHead.name = 'Windmill_Head';
+            windmillHead.position.set(0, towerH + 0.35, 0);
+            windmillHead.rotation.y = 0.42;
+            windmillGroup.add(windmillHead);
+
+            // Riduttore centrale in ghisa + timone di coda rosso/bianco
+            addPart(windmillHead, new RoundedBoxGeometry(0.24, 0.28, 0.42, 3, 0.03), darkIronMat, 0, 0, 0);
+            addPart(windmillHead, new THREE.BoxGeometry(0.025, 0.025, 1.35), siloGalvMat, 0, 0.04, -0.75);
+            addPart(windmillHead, new RoundedBoxGeometry(0.02, 0.62, 0.78, 2, 0.008), barnRedMat, 0, 0.14, -1.25);
+            addPart(windmillHead, new RoundedBoxGeometry(0.025, 0.10, 0.78, 2, 0.005), crispWhiteTrimMat, 0, 0.34, -1.25);
+
+            // Rotore multi-pala (18 pale curve metalliche)
+            const windmillRotor = new THREE.Group();
+            windmillRotor.name = 'Windmill_Rotor_Wheel';
+            windmillRotor.position.set(0, 0, 0.34);
+            windmillHead.add(windmillRotor);
+
+            const rotorR = 1.18;
+            const innerRing = new THREE.Mesh(new THREE.TorusGeometry(rotorR * 0.45, 0.015, 8, 28), siloGalvMat);
+            const outerRing = new THREE.Mesh(new THREE.TorusGeometry(rotorR * 0.92, 0.018, 8, 36), siloGalvMat);
+            windmillRotor.add(innerRing, outerRing);
+
+            const numBlades = 18;
+            for (let b = 0; b < numBlades; b++) {
+                const ang = (b / numBlades) * Math.PI * 2;
+                const bladeHolder = new THREE.Group();
+                bladeHolder.rotation.z = ang;
+                const blade = new THREE.Mesh(new RoundedBoxGeometry(0.19, rotorR * 0.66, 0.014, 2, 0.004), siloGalvMat);
+                blade.position.y = rotorR * 0.66;
+                blade.rotation.y = 0.42; // Passo aerodinamico delle pale
+                blade.castShadow = true;
+                bladeHolder.add(blade);
+                windmillRotor.add(bladeHolder);
+            }
+
+            // =================================================================
+            // E. RECINZIONI IN LEGNO, ABBEVERATOIO ZINCATO & ARREDI CORTILE
+            // =================================================================
+            const propsGroup = new THREE.Group();
+            propsGroup.name = 'Farmyard_Props_And_Fences';
+            farmRoot.add(propsGroup);
+
+            // Abbeveratoio ovale in lamiera zincata sotto il mulino a vento
+            const troughGroup = new THREE.Group();
+            troughGroup.name = 'Galvanized_Water_Trough';
+            troughGroup.position.set(3.25, 0, 3.05);
+            troughGroup.rotation.y = -0.35;
+            propsGroup.add(troughGroup);
+
+            const troughWall = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.46, 0.42, 0.54, 28, 1, true),
+                siloGalvMat
+            );
+            troughWall.scale.set(1.85, 1, 1);
+            troughWall.position.y = 0.27;
+            troughWall.castShadow = true;
+            troughWall.receiveShadow = true;
+            troughGroup.add(troughWall);
+
+            // Bordo arrotolato superiore dell'abbeveratoio
+            const troughRim = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.022, 10, 32), siloGalvMat);
+            troughRim.rotation.x = Math.PI * 0.5;
+            troughRim.scale.set(1.85, 1, 1);
+            troughRim.position.y = 0.54;
+            troughGroup.add(troughRim);
+
+            // Superficie dell'acqua riflessiva all'interno
+            const waterMat = new THREE.MeshPhysicalMaterial({
+                color: 0x264653,
+                roughness: 0.05,
+                metalness: 0.1,
+                clearcoat: 1.0
+            });
+            const waterDisc = new THREE.Mesh(new THREE.CircleGeometry(0.44, 28), waterMat);
+            waterDisc.rotation.x = -Math.PI * 0.5;
+            waterDisc.scale.set(1.84, 1, 1);
+            waterDisc.position.y = 0.44;
+            troughGroup.add(waterDisc);
+
+            // Recinzione perimetrale in legno (Post-and-Rail) sul lato destro/posteriore
+            function buildFenceRun(points) {
+                for (let i = 0; i < points.length; i++) {
+                    const [px, pz] = points[i];
+                    // Palo verticale smussato
+                    addPart(propsGroup, new RoundedBoxGeometry(0.14, 1.24, 0.14, 3, 0.025), weatheredTimberMat, px, 0.60, pz);
+
+                    if (i < points.length - 1) {
+                        const [nx, nz] = points[i + 1];
+                        const dx = nx - px;
+                        const dz = nz - pz;
+                        const span = Math.hypot(dx, dz);
+                        const mx = (px + nx) * 0.5;
+                        const mz = (pz + nz) * 0.5;
+                        const yaw = Math.atan2(dx, dz);
+
+                        // Tre assi orizzontali
+                        [0.36, 0.72, 1.06].forEach((ry) => {
+                            addPart(
+                                propsGroup,
+                                new RoundedBoxGeometry(0.055, 0.13, span + 0.06, 2, 0.014),
+                                weatheredTimberMat,
+                                mx, ry, mz,
+                                0, yaw, 0
+                            );
+                        });
+                    }
+                }
+            }
+
+            buildFenceRun([
+                [1.45, 3.65],
+                [3.45, 4.35],
+                [5.35, 3.75],
+                [6.45, 1.85],
+                [6.35, -0.45],
+                [5.45, -2.55],
+                [4.45, -3.65]
+            ]);
+
+            buildFenceRun([
+                [-4.15, 3.65],
+                [-5.65, 3.15],
+                [-6.45, 1.15],
+                [-6.35, -1.25],
+                [-5.45, -3.35],
+                [-4.05, -4.25]
+            ]);
+
+            // Bidoni del latte zincati + casse di legno vicino all'ingresso del granaio
+            [
+                [1.55, 3.35],
+                [1.82, 3.22]
+            ].forEach(([mx, mz]) => {
+                addPart(propsGroup, new THREE.CylinderGeometry(0.16, 0.17, 0.44, 18), siloGalvMat, mx, 0.22, mz);
+                addPart(propsGroup, new THREE.CylinderGeometry(0.11, 0.16, 0.14, 18), siloGalvMat, mx, 0.50, mz);
+                addPart(propsGroup, new THREE.CylinderGeometry(0.13, 0.13, 0.06, 18), siloGalvMat, mx, 0.59, mz);
+            });
+
+            addPart(propsGroup, new RoundedBoxGeometry(0.56, 0.42, 0.44, 3, 0.025), weatheredTimberMat, 2.25, 0.21, 3.30, 0, 0.28, 0);
+
+            // =================================================================
+            // F. CIUFFI D'ERBA 3D ISTANZIATI ATTORNO AI PALI E ALLE FONDAMENTA
+            // =================================================================
+            const grassRand = createPRNG(3309);
+            const bladeParts = [];
+            for (let b = 0; b < 4; b++) {
+                const a = (b / 4) * Math.PI * 2 + grassRand() * 0.5;
+                const lean = 0.06 + grassRand() * 0.08;
+                const h = 0.18 + grassRand() * 0.14;
+                const g = new THREE.ConeGeometry(0.018, h, 3, 1);
+                g.translate(0, h * 0.5, 0);
+                g.rotateX(lean * 2.2);
+                g.rotateY(a);
+                const nonIdx = g.toNonIndexed();
+                g.dispose();
+                bladeParts.push(nonIdx);
+            }
+            const tuftGeo = BufferGeometryUtils.mergeGeometries(bladeParts, false);
+            bladeParts.forEach((g) => g.dispose());
+
+            const grassMat = new THREE.MeshStandardMaterial({
+                color: 0x5c7634,
+                roughness: 0.85,
+                metalness: 0.02
+            });
+
+            const tuftCount = 460;
+            const grassInst = new THREE.InstancedMesh(tuftGeo, grassMat, tuftCount);
+            grassInst.receiveShadow = true;
+            grassInst.name = 'Farmyard_Grass_Tufts';
+
+            const dummy = new THREE.Object3D();
+            const gCol = new THREE.Color();
+            let placed = 0;
+
+            while (placed < tuftCount) {
+                const r = (0.35 + Math.sqrt(grassRand()) * 0.61) * groundRadius;
+                const a = grassRand() * Math.PI * 2;
+                const gx = Math.cos(a) * r;
+                const gz = Math.sin(a) * r;
+
+                // Evita l'impronta interna del granaio e del silo
+                const inBarn = gx > -4.2 && gx < 1.5 && gz > -4.2 && gz < 3.6;
+                const inSilo = Math.hypot(gx - 2.95, gz + 1.25) < 1.75;
+                const onPath = Math.abs(gx) < 1.45 && gz > 3.2;
+                if (inBarn || inSilo || onPath) continue;
+
+                dummy.position.set(gx, 0.0, gz);
+                dummy.rotation.set(0, grassRand() * Math.PI * 2, 0);
+                const s = 0.75 + grassRand() * 0.95;
+                dummy.scale.set(s, s * (0.8 + grassRand() * 0.6), s);
+                dummy.updateMatrix();
+                grassInst.setMatrixAt(placed, dummy.matrix);
+
+                gCol.setHSL(0.22 + (grassRand() - 0.5) * 0.04, 0.38 + grassRand() * 0.14, 0.28 + grassRand() * 0.12);
+                grassInst.setColorAt(placed, gCol);
+                placed++;
+            }
+            grassInst.instanceMatrix.needsUpdate = true;
+            if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+            propsGroup.add(grassInst);
+
+            return {
+                root: farmRoot,
+                refs: {
+                    frontDoors,
+                    rearDoors,
+                    windmillRotor,
+                    vaneGroup,
+                    barnInteriorLight
+                }
+            };
+        }
+
+        // =====================================================================
+        // 4. SETUP SCENA STUDIO 360° PURO (ZERO UI, CYCLORAMA FOTOGRAFICO)
+        // =====================================================================
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xd2d7df);
+        scene.fog = new THREE.Fog(0xd2d7df, 24, 65);
+
+        const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 200);
+        // Angolazione fotografica 3/4 che abbraccia granaio, silo e mulino a vento
+        camera.position.set(11.8, 6.4, 13.6);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.05;
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        document.body.appendChild(renderer.domElement);
+
+        // Riflessi ambientali morbidi con RoomEnvironment
+        const pmremGenerator = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+        pmremGenerator.dispose();
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.enablePan = true;
+        controls.minPolarAngle = 0.08;
+        controls.maxPolarAngle = Math.PI / 2 - 0.03;
+        controls.minDistance = 4.5;
+        controls.maxDistance = 32.0;
+        controls.target.set(0.35, 2.35, -0.35);
+        controls.update();
+
+        // --- ILLUMINAZIONE DA STUDIO / ESTERNO ARCHITETTONICO ---
+        const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x88909c, 0.82);
+        scene.add(hemiLight);
+
+        const keyLight = new THREE.DirectionalLight(0xfff6ea, 2.55);
+        keyLight.position.set(14.0, 18.5, 13.0);
+        keyLight.castShadow = true;
+        keyLight.shadow.mapSize.set(2048, 2048);
+        keyLight.shadow.camera.near = 2;
+        keyLight.shadow.camera.far = 48;
+        keyLight.shadow.camera.left = -11;
+        keyLight.shadow.camera.right = 11;
+        keyLight.shadow.camera.top = 11;
+        keyLight.shadow.camera.bottom = -11;
+        keyLight.shadow.bias = -0.0004;
+        keyLight.shadow.radius = 3.0;
+        scene.add(keyLight);
+
+        // Fill light fredda laterale
+        const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.92);
+        fillLight.position.set(-15, 8, 7);
+        scene.add(fillLight);
+
+        // Rim light posteriore per staccare i profili del tetto e del silo
+        const rimLight = new THREE.DirectionalLight(0xfff0d6, 1.35);
+        rimLight.position.set(-9, 11, -15);
+        scene.add(rimLight);
+
+        // Piano cyclorama infinito sottostante al diorama
+        const cycloramaFloor = new THREE.Mesh(
+            new THREE.PlaneGeometry(180, 180),
+            new THREE.MeshStandardMaterial({
+                color: 0xd2d7df,
+                roughness: 0.92,
+                metalness: 0.01
+            })
+        );
+        cycloramaFloor.rotation.x = -Math.PI / 2;
+        cycloramaFloor.position.y = -0.34;
+        cycloramaFloor.receiveShadow = true;
+        scene.add(cycloramaFloor);
+
+        // Istanzia la Fattoria Americana 3D
+        const farm = createAmericanFarmstead();
+        scene.add(farm.root);
+
+        // =====================================================================
+        // 5. CONTROLLI SILENZIOSI DA TASTIERA (Space, O, L, E)
+        // =====================================================================
+        let autoTurntable = false;
+        let doorsOpenTarget = 0; // 0 = chiuse, 1 = aperte
+        let doorsOpenCurrent = 0;
+
+        const lightPresets = [
+            {
+                // Studio Neutral (default)
+                bg: 0xd2d7df,
+                keyColor: 0xfff6ea, keyInt: 2.55, keyPos: [14.0, 18.5, 13.0],
+                fillColor: 0xdbeafe, fillInt: 0.92,
+                rimColor: 0xfff0d6, rimInt: 1.35,
+                hemiSky: 0xf8fafc, hemiGround: 0x88909c, hemiInt: 0.82,
+                exposure: 1.05
+            },
+            {
+                // Warm Golden Hour
+                bg: 0xded3c3,
+                keyColor: 0xffc370, keyInt: 2.95, keyPos: [17.0, 8.5, 11.0],
+                fillColor: 0xc7d2fe, fillInt: 0.75,
+                rimColor: 0xffa640, rimInt: 1.95,
+                hemiSky: 0xffedd5, hemiGround: 0x6b5c4c, hemiInt: 0.78,
+                exposure: 1.08
+            },
+            {
+                // Crisp Noon Sunlight
+                bg: 0xdbe2ec,
+                keyColor: 0xfffdf8, keyInt: 3.15, keyPos: [8.0, 24.0, 9.0],
+                fillColor: 0xe0f2fe, fillInt: 1.08,
+                rimColor: 0xffffff, rimInt: 1.15,
+                hemiSky: 0xe0f2fe, hemiGround: 0x9ca3af, hemiInt: 0.95,
+                exposure: 1.06
+            }
+        ];
+        let lightIdx = 0;
+
+        function applyLightingPreset(idx) {
+            const p = lightPresets[idx];
+            scene.background.setHex(p.bg);
+            scene.fog.color.setHex(p.bg);
+            cycloramaFloor.material.color.setHex(p.bg);
+
+            keyLight.color.setHex(p.keyColor);
+            keyLight.intensity = p.keyInt;
+            keyLight.position.set(...p.keyPos);
+
+            fillLight.color.setHex(p.fillColor);
+            fillLight.intensity = p.fillInt;
+
+            rimLight.color.setHex(p.rimColor);
+            rimLight.intensity = p.rimInt;
+
+            hemiLight.color.setHex(p.hemiSky);
+            hemiLight.groundColor.setHex(p.hemiGround);
+            hemiLight.intensity = p.hemiInt;
+
+            renderer.toneMappingExposure = p.exposure;
+        }
+
+        function exportFarmGLB() {
+            const exporter = new GLTFExporter();
+            exporter.parse(
+                farm.root,
+                (result) => {
+                    const blob = new Blob([result], { type: 'model/gltf-binary' });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = 'american_farm_3d.glb';
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                },
+                (err) => {
+                    console.error('Errore esportazione GLB:', err);
+                },
+                { binary: true }
+            );
+        }
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                autoTurntable = !autoTurntable;
+                return;
+            }
+            const k = e.key.toLowerCase();
+            if (k === 'o') {
+                doorsOpenTarget = doorsOpenTarget > 0.5 ? 0 : 1;
+            } else if (k === 'l') {
+                lightIdx = (lightIdx + 1) % lightPresets.length;
+                applyLightingPreset(lightIdx);
+            } else if (k === 'e') {
+                exportFarmGLB();
+            }
+        });
+
+        // =====================================================================
+        // 6. LOOP DI RENDERING 60FPS & ANIMAZIONI FLUIDE
+        // =====================================================================
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = Math.min(clock.getDelta(), 0.05);
+            const elapsed = clock.elapsedTime;
+
+            // Rotazione continua delle pale del mulino a vento + oscillazione segnavento
+            farm.refs.windmillRotor.rotation.z -= dt * 0.85;
+            farm.refs.vaneGroup.rotation.y = Math.sin(elapsed * 0.7) * 0.22;
+
+            // Animazione scorrevole porte del granaio (Tasto O)
+            doorsOpenCurrent = THREE.MathUtils.lerp(doorsOpenCurrent, doorsOpenTarget, Math.min(1, dt * 4.5));
+            const smoothT = doorsOpenCurrent * doorsOpenCurrent * (3 - 2 * doorsOpenCurrent);
+
+            farm.refs.frontDoors.forEach((d) => {
+                d.mesh.position.x = THREE.MathUtils.lerp(d.closedX, d.openX, smoothT);
+            });
+            farm.refs.rearDoors.forEach((d) => {
+                d.mesh.position.x = THREE.MathUtils.lerp(d.closedX, d.openX, smoothT);
+            });
+
+            // Intensità lanterna interna aumenta quando si aprono le porte
+            farm.refs.barnInteriorLight.intensity = THREE.MathUtils.lerp(2.4, 5.2, smoothT);
+
+            if (autoTurntable) {
+                farm.root.rotation.y += dt * 0.22;
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        window.onload = function () {
+            animate();
+        };
+    </script>
+</body>
+</html>

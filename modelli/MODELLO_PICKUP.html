@@ -1,0 +1,1220 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Pickup 3D Nero Opaco — Studio 360°</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background-color: #cfd4dc;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            outline: none;
+            touch-action: none;
+        }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+        // =====================================================================
+        // 1. TEXTURE PROCEDURALI (NESSUNA RISORSA ESTERNA)
+        // =====================================================================
+
+        // Micro-grana satinata/opaca per la vernice nero opaco
+        function createSatinMicroTexture() {
+            const size = 256;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(size, size);
+            const data = imgData.data;
+            for (let i = 0; i < data.length; i += 4) {
+                const v = 122 + Math.floor(Math.random() * 14);
+                data[i] = v;
+                data[i + 1] = v;
+                data[i + 2] = v;
+                data[i + 3] = 255;
+            }
+            ctx.putImageData(imgData, 0, 0);
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(18, 18);
+            return tex;
+        }
+
+        // Texture bump/roughness per la spalla dello pneumatico off-road
+        function createTireSidewallTexture() {
+            const size = 512;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#808080';
+            ctx.fillRect(0, 0, size, size);
+
+            // Anelli concentrici e micro-scanalature radiali sulla spalla
+            ctx.strokeStyle = '#9e9e9e';
+            ctx.lineWidth = 4;
+            for (let y = 40; y < size - 40; y += 28) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(size, y);
+                ctx.stroke();
+            }
+            ctx.fillStyle = '#686868';
+            for (let x = 0; x < size; x += 24) {
+                ctx.fillRect(x, 0, 10, 95);
+                ctx.fillRect(x + 12, size - 95, 10, 95);
+            }
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(6, 1);
+            return tex;
+        }
+
+        // Ombra di contatto morbida (Ambient Occlusion) sotto il pickup
+        function createContactShadowTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, 512, 512);
+
+            // Ombra centrale del telaio
+            const gradBody = ctx.createRadialGradient(256, 256, 30, 256, 256, 225);
+            gradBody.addColorStop(0, 'rgba(18, 22, 30, 0.52)');
+            gradBody.addColorStop(0.55, 'rgba(18, 22, 30, 0.28)');
+            gradBody.addColorStop(1, 'rgba(18, 22, 30, 0.0)');
+            ctx.fillStyle = gradBody;
+            ctx.fillRect(0, 0, 512, 512);
+
+            // 4 macchie d'ombra intense sotto le 4 ruote
+            const wheelSpots = [
+                [150, 118], [362, 118],
+                [150, 394], [362, 394]
+            ];
+            wheelSpots.forEach(([cx, cy]) => {
+                const g = ctx.createRadialGradient(cx, cy, 6, cx, cy, 62);
+                g.addColorStop(0, 'rgba(10, 12, 18, 0.72)');
+                g.addColorStop(0.5, 'rgba(10, 12, 18, 0.30)');
+                g.addColorStop(1, 'rgba(10, 12, 18, 0.0)');
+                ctx.fillStyle = g;
+                ctx.beginPath();
+                ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.needsUpdate = true;
+            return tex;
+        }
+
+        // =====================================================================
+        // 2. ENVIRONMENT MAP PROCEDURALE DA STUDIO FOTOGRAFICO AUTOMOTIVE
+        //    Softbox superiori, luci laterali di riempimento e rim light
+        //    per esaltare ogni smussatura della vernice nero opaco.
+        // =====================================================================
+        function createStudioEnvironment(renderer) {
+            const envScene = new THREE.Scene();
+            envScene.background = new THREE.Color(0xcfd4dc);
+
+            // Cupola morbida di base
+            const domeGeo = new THREE.SphereGeometry(30, 32, 16);
+            const domeMat = new THREE.MeshBasicMaterial({
+                color: 0xd4d9e2,
+                side: THREE.BackSide
+            });
+            envScene.add(new THREE.Mesh(domeGeo, domeMat));
+
+            // Softbox rettangolare principale a soffitto (crea riflessi setosi sul cofano/tetto)
+            const softboxMatBright = new THREE.MeshBasicMaterial({ color: 0xffffff });
+            const softboxMatWarm = new THREE.MeshBasicMaterial({ color: 0xfff8ef });
+            const softboxMatCool = new THREE.MeshBasicMaterial({ color: 0xe6f0ff });
+
+            // Striscia softbox centrale lunga
+            const topStrip = new THREE.Mesh(new THREE.PlaneGeometry(5.5, 18), softboxMatBright);
+            topStrip.position.set(0, 11.5, 0);
+            topStrip.rotation.x = Math.PI / 2;
+            envScene.add(topStrip);
+
+            // Softbox laterali inclinati (esaltano le fiancate scolpite e i passaruota)
+            [-1, 1].forEach((side) => {
+                const sideBox = new THREE.Mesh(new THREE.PlaneGeometry(16, 3.8), side > 0 ? softboxMatWarm : softboxMatCool);
+                sideBox.position.set(side * 12, 5.2, 0);
+                sideBox.lookAt(0, 1.2, 0);
+                envScene.add(sideBox);
+
+                // Rim light posteriore/anteriore
+                const rimBox = new THREE.Mesh(new THREE.PlaneGeometry(7, 2.5), softboxMatBright);
+                rimBox.position.set(side * 8, 4.5, -11);
+                rimBox.lookAt(0, 1.2, 0);
+                envScene.add(rimBox);
+            });
+
+            // Pannello frontale morbido per illuminare la griglia e i fari
+            const frontBox = new THREE.Mesh(new THREE.PlaneGeometry(10, 3.2), softboxMatWarm);
+            frontBox.position.set(0, 4.2, 13);
+            frontBox.lookAt(0, 1.0, 0);
+            envScene.add(frontBox);
+
+            // Pavimento scuro/neutro nella envMap per contrasto realistico sulle parti basse
+            const envFloor = new THREE.Mesh(
+                new THREE.PlaneGeometry(50, 50),
+                new THREE.MeshBasicMaterial({ color: 0x6b7280 })
+            );
+            envFloor.rotation.x = -Math.PI / 2;
+            envFloor.position.y = -2;
+            envScene.add(envFloor);
+
+            const pmrem = new THREE.PMREMGenerator(renderer);
+            pmrem.compileEquirectangularShader();
+            const envRT = pmrem.fromScene(envScene, 0.035);
+            pmrem.dispose();
+            return envRT.texture;
+        }
+
+        // =====================================================================
+        // 3. COSTRUTTORE MODULARE DEL PICKUP 3D NERO OPACO ULTRA-REALISTICO
+        //    Tutti gli spigoli sono smussati (RoundedBoxGeometry / ExtrudeGeometry
+        //    con bevel / LatheGeometry). Cassone completamente vuoto.
+        // =====================================================================
+        export function createPickupTruck() {
+            const root = new THREE.Group();
+            root.name = 'Pickup_Truck_Root';
+
+            const bodySuspension = new THREE.Group();
+            bodySuspension.name = 'Body_Suspension';
+            root.add(bodySuspension);
+
+            // --- MATERIALI FOTOREALISTICI NERO OPACO & CONTRASTI ---
+            const satinMicroTex = createSatinMicroTexture();
+            const tireSidewallTex = createTireSidewallTexture();
+
+            const matteBlackPaint = new THREE.MeshPhysicalMaterial({
+                color: 0x16171a,
+                metalness: 0.28,
+                roughness: 0.62,
+                clearcoat: 0.15,
+                clearcoatRoughness: 0.65,
+                bumpMap: satinMicroTex,
+                bumpScale: 0.0018,
+                roughnessMap: satinMicroTex,
+                envMapIntensity: 1.45
+            });
+
+            const satinCharcoalTrim = new THREE.MeshStandardMaterial({
+                color: 0x1e2024,
+                metalness: 0.12,
+                roughness: 0.78,
+                bumpMap: satinMicroTex,
+                bumpScale: 0.004,
+                envMapIntensity: 1.0
+            });
+
+            const glossPianoBlack = new THREE.MeshPhysicalMaterial({
+                color: 0x0c0d10,
+                metalness: 0.35,
+                roughness: 0.14,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.06,
+                envMapIntensity: 1.65
+            });
+
+            const brushedGunmetal = new THREE.MeshStandardMaterial({
+                color: 0x4a4f58,
+                metalness: 0.85,
+                roughness: 0.35,
+                envMapIntensity: 1.3
+            });
+
+            const darkShutlineMat = new THREE.MeshStandardMaterial({
+                color: 0x050608,
+                roughness: 0.95,
+                metalness: 0.0
+            });
+
+            const tintedGlassMat = new THREE.MeshPhysicalMaterial({
+                color: 0x0b0e13,
+                metalness: 0.1,
+                roughness: 0.06,
+                transmission: 0.45,
+                transparent: true,
+                opacity: 0.82,
+                ior: 1.5,
+                reflectivity: 0.95,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.04,
+                side: THREE.DoubleSide
+            });
+
+            const clearLensMat = new THREE.MeshPhysicalMaterial({
+                color: 0xffffff,
+                metalness: 0.05,
+                roughness: 0.05,
+                transmission: 0.85,
+                transparent: true,
+                opacity: 0.38,
+                ior: 1.5,
+                clearcoat: 1.0
+            });
+
+            const smokedTailLensMat = new THREE.MeshPhysicalMaterial({
+                color: 0x1a0808,
+                metalness: 0.1,
+                roughness: 0.08,
+                transparent: true,
+                opacity: 0.58,
+                clearcoat: 1.0
+            });
+
+            const interiorLeatherMat = new THREE.MeshStandardMaterial({
+                color: 0x181a1f,
+                roughness: 0.82,
+                metalness: 0.05
+            });
+
+            const tireRubberMat = new THREE.MeshStandardMaterial({
+                color: 0x151619,
+                roughness: 0.88,
+                metalness: 0.04,
+                bumpMap: tireSidewallTex,
+                bumpScale: 0.012
+            });
+
+            const treadRubberMat = new THREE.MeshStandardMaterial({
+                color: 0x131417,
+                roughness: 0.92,
+                metalness: 0.03
+            });
+
+            const caliperCrimsonMat = new THREE.MeshPhysicalMaterial({
+                color: 0x8f1118,
+                metalness: 0.45,
+                roughness: 0.28,
+                clearcoat: 0.7
+            });
+
+            const drlLedMat = new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                emissive: 0xf0f6ff,
+                emissiveIntensity: 2.2,
+                roughness: 0.1
+            });
+
+            const projectorLedMat = new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                emissive: 0xfff8eb,
+                emissiveIntensity: 2.8,
+                roughness: 0.1
+            });
+
+            const amberLedMat = new THREE.MeshStandardMaterial({
+                color: 0xff8800,
+                emissive: 0xff6a00,
+                emissiveIntensity: 1.5,
+                roughness: 0.2
+            });
+
+            const rearMarkerRedMat = new THREE.MeshStandardMaterial({
+                color: 0xaa0000,
+                emissive: 0xff1111,
+                emissiveIntensity: 1.1,
+                roughness: 0.2
+            });
+
+            const brakeLedMat = new THREE.MeshStandardMaterial({
+                color: 0x550000,
+                emissive: 0xff1010,
+                emissiveIntensity: 0.65,
+                roughness: 0.15
+            });
+
+            const reverseLedMat = new THREE.MeshStandardMaterial({
+                color: 0xd1d5db,
+                emissive: 0xffffff,
+                emissiveIntensity: 0.0,
+                roughness: 0.15
+            });
+
+            // Helper rapido per posizionare mesh con ombre
+            function addMesh(parent, geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, name = '') {
+                const m = new THREE.Mesh(geo, mat);
+                m.position.set(x, y, z);
+                m.rotation.set(rx, ry, rz);
+                m.castShadow = true;
+                m.receiveShadow = true;
+                if (name) m.name = name;
+                parent.add(m);
+                return m;
+            }
+
+            // =================================================================
+            // A. TELAIO SOTTOSTANTE, ASSALI E SOSPENSIONI (VISIBILI DA BASSO)
+            // =================================================================
+            const chassisGroup = new THREE.Group();
+            chassisGroup.name = 'Chassis_Undercarriage';
+            bodySuspension.add(chassisGroup);
+
+            // Longheroni smussati del telaio a longheroni (ladder frame)
+            [-0.44, 0.44].forEach((x) => {
+                addMesh(chassisGroup, new RoundedBoxGeometry(0.13, 0.15, 4.55, 3, 0.025), satinCharcoalTrim, x, 0.57, 0.02);
+            });
+            // Traverse
+            [1.62, 0.45, -0.55, -1.62].forEach((z) => {
+                addMesh(chassisGroup, new RoundedBoxGeometry(0.96, 0.11, 0.14, 3, 0.02), satinCharcoalTrim, 0, 0.56, z);
+            });
+
+            // Assale posteriore rigido + Differenziale (fissato a root)
+            const rearAxleGroup = new THREE.Group();
+            rearAxleGroup.name = 'Rear_Axle';
+            root.add(rearAxleGroup);
+            addMesh(rearAxleGroup, new THREE.CylinderGeometry(0.058, 0.058, 1.78, 16), satinCharcoalTrim, 0, 0.46, -1.62, 0, 0, Math.PI / 2);
+            addMesh(rearAxleGroup, new THREE.SphereGeometry(0.155, 20, 16), satinCharcoalTrim, 0, 0.46, -1.62);
+
+            // Bracci sospensione anteriore & ammortizzatori coilover
+            [-0.64, 0.64].forEach((x) => {
+                // Ammortizzatori anteriori e posteriori
+                addMesh(chassisGroup, new THREE.CylinderGeometry(0.042, 0.042, 0.46, 14), brushedGunmetal, x, 0.68, 1.66);
+                addMesh(chassisGroup, new THREE.CylinderGeometry(0.058, 0.058, 0.24, 14), caliperCrimsonMat, x, 0.72, 1.66);
+                addMesh(chassisGroup, new THREE.CylinderGeometry(0.042, 0.042, 0.46, 14), brushedGunmetal, x, 0.68, -1.62);
+                addMesh(chassisGroup, new THREE.CylinderGeometry(0.058, 0.058, 0.24, 14), caliperCrimsonMat, x, 0.72, -1.62);
+                // Bracci oscillanti inferiori anteriori
+                addMesh(chassisGroup, new RoundedBoxGeometry(0.38, 0.06, 0.22, 3, 0.015), satinCharcoalTrim, x * 0.85, 0.48, 1.66, 0, 0, x > 0 ? -0.15 : 0.15);
+            });
+
+            // =================================================================
+            // B. FIANCHI SCOLPITI CON PASSARUOTA ARCUATI (EXTRUDE BEVELED)
+            //    Nessuna compenetrazione tra ruote e carrozzeria!
+            // =================================================================
+            const bodyGroup = new THREE.Group();
+            bodyGroup.name = 'Body_Shell';
+            bodySuspension.add(bodyGroup);
+
+            // Funzione per creare una fiancata laterale smussata con arco passaruota scavato
+            function createBeveledBodySide(zFront, zRear, archCenterZ, archRadius, yBottom, yTop, thickness) {
+                const shape = new THREE.Shape();
+                // Disegniamo nel piano (X = z, Y = y)
+                shape.moveTo(zRear, yBottom);
+                shape.lineTo(archCenterZ - archRadius, yBottom);
+                // Arco passaruota scavato verso l'alto
+                shape.absarc(archCenterZ, yBottom + 0.05, archRadius, Math.PI, 0, true);
+                shape.lineTo(zFront, yBottom);
+                shape.lineTo(zFront, yTop - 0.08);
+                shape.quadraticCurveTo(zFront, yTop, zFront - 0.08, yTop);
+                shape.lineTo(zRear + 0.08, yTop);
+                shape.quadraticCurveTo(zRear, yTop, zRear, yTop - 0.08);
+                shape.closePath();
+
+                const extrudeGeo = new THREE.ExtrudeGeometry(shape, {
+                    depth: thickness,
+                    bevelEnabled: true,
+                    bevelSegments: 5,
+                    steps: 1,
+                    bevelSize: 0.045,
+                    bevelThickness: 0.045
+                });
+                // Ruota in modo che la forma X->Z, Y->Y, Z->X
+                extrudeGeo.rotateY(-Math.PI / 2);
+                extrudeGeo.computeVertexNormals();
+                return extrudeGeo;
+            }
+
+            // Fiancate anteriori (parafanghi con arco ruota anteriore a z = 1.66)
+            const frontFenderGeo = createBeveledBodySide(2.58, 0.92, 1.66, 0.56, 0.66, 1.30, 0.24);
+            [-1, 1].forEach((side) => {
+                const m = new THREE.Mesh(frontFenderGeo, matteBlackPaint);
+                // Posiziona simmetricamente sui lati
+                m.position.set(side > 0 ? 1.00 : -0.76, 0, 0);
+                m.castShadow = true;
+                m.receiveShadow = true;
+                bodyGroup.add(m);
+            });
+
+            // Fiancate posteriori del cassone (con arco ruota posteriore a z = -1.62)
+            // Nota: gap autentico tra cabina (-0.86) e cassone (-0.92)
+            const rearBedSideGeo = createBeveledBodySide(-0.94, -2.62, -1.62, 0.56, 0.66, 1.36, 0.20);
+            [-1, 1].forEach((side) => {
+                const m = new THREE.Mesh(rearBedSideGeo, matteBlackPaint);
+                m.position.set(side > 0 ? 1.00 : -0.80, 0, 0);
+                m.castShadow = true;
+                m.receiveShadow = true;
+                bodyGroup.add(m);
+            });
+
+            // Rivestimenti interni scuri dei 4 passaruota (wheel well liners)
+            const linerGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.44, 24, 1, true, 0, Math.PI);
+            linerGeo.rotateZ(Math.PI / 2);
+            [
+                [0.80, 0.66, 1.66], [-0.80, 0.66, 1.66],
+                [0.80, 0.66, -1.62], [-0.80, 0.66, -1.62]
+            ].forEach(([x, y, z]) => {
+                const liner = new THREE.Mesh(linerGeo, darkShutlineMat);
+                liner.position.set(x, y, z);
+                bodyGroup.add(liner);
+            });
+
+            // =================================================================
+            // C. MUSO, COFANO SCOLPITO CON POWER-DOME, GRIGLIA E FARI LED
+            // =================================================================
+            // Nucleo anteriore motore/radiatore
+            addMesh(bodyGroup, new RoundedBoxGeometry(1.62, 0.58, 1.56, 5, 0.08), matteBlackPaint, 0, 0.98, 1.78, 0, 0, 0, 'Front_Core');
+
+            // Cofano principale smussato con leggera inclinazione aerodinamica
+            addMesh(bodyGroup, new RoundedBoxGeometry(1.94, 0.18, 1.58, 6, 0.07), matteBlackPaint, 0, 1.31, 1.78, 0.032, 0, 0, 'Hood_Main');
+
+            // Power-dome centrale scolpito
+            addMesh(bodyGroup, new RoundedBoxGeometry(0.98, 0.11, 1.36, 5, 0.048), matteBlackPaint, 0, 1.40, 1.74, 0.036, 0, 0, 'Hood_PowerDome');
+
+            // Presa d'aria funzionale incassata sul cofano (stile Raptor)
+            addMesh(bodyGroup, new RoundedBoxGeometry(0.72, 0.06, 0.46, 4, 0.02), satinCharcoalTrim, 0, 1.445, 1.66, 0.04, 0, 0, 'Hood_Vent');
+            for (let i = -2; i <= 2; i++) {
+                addMesh(bodyGroup, new RoundedBoxGeometry(0.085, 0.035, 0.34, 3, 0.01), glossPianoBlack, i * 0.125, 1.465, 1.66, 0.04, 0, 0);
+            }
+
+            // Griglia anteriore aggressiva multistrato (cornice piano black + maglia)
+            const grilleGroup = new THREE.Group();
+            grilleGroup.name = 'Front_Grille';
+            bodyGroup.add(grilleGroup);
+
+            // Cornice spessa smussata
+            addMesh(grilleGroup, new RoundedBoxGeometry(1.48, 0.58, 0.18, 5, 0.045), glossPianoBlack, 0, 1.04, 2.55);
+            // Cavità radiatore interna
+            addMesh(grilleGroup, new RoundedBoxGeometry(1.32, 0.46, 0.16, 4, 0.03), darkShutlineMat, 0, 1.04, 2.57);
+            // Lamelle orizzontali lucide con contrasto su nero opaco
+            for (let y = 0.87; y <= 1.21; y += 0.113) {
+                addMesh(grilleGroup, new RoundedBoxGeometry(1.30, 0.045, 0.08, 3, 0.015), glossPianoBlack, 0, y, 2.64);
+            }
+            // Montanti verticali della griglia
+            for (let x = -0.50; x <= 0.50; x += 0.25) {
+                addMesh(grilleGroup, new RoundedBoxGeometry(0.04, 0.44, 0.06, 3, 0.012), satinCharcoalTrim, x, 1.04, 2.63);
+            }
+            // 3 lucine marker ambra off-road nella parte superiore della griglia (stile Raptor)
+            [-0.18, 0, 0.18].forEach((x) => {
+                addMesh(grilleGroup, new RoundedBoxGeometry(0.065, 0.022, 0.03, 2, 0.006), amberLedMat, x, 1.255, 2.65);
+            });
+
+            // Fari Anteriori Incassati con C-Shaped DRL LED + Proiettori + Vetro Trasparente
+            const headlightsGroup = new THREE.Group();
+            headlightsGroup.name = 'Headlights';
+            bodyGroup.add(headlightsGroup);
+
+            [-1, 1].forEach((side) => {
+                // Guscio interno nero lucido
+                addMesh(headlightsGroup, new RoundedBoxGeometry(0.32, 0.44, 0.16, 4, 0.035), glossPianoBlack, side * 0.82, 1.08, 2.53);
+                // DRL a C: barra superiore, laterale e inferiore
+                addMesh(headlightsGroup, new RoundedBoxGeometry(0.28, 0.035, 0.05, 2, 0.01), drlLedMat, side * 0.82, 1.26, 2.60);
+                addMesh(headlightsGroup, new RoundedBoxGeometry(0.035, 0.36, 0.05, 2, 0.01), drlLedMat, side * 0.945, 1.08, 2.60);
+                addMesh(headlightsGroup, new RoundedBoxGeometry(0.22, 0.032, 0.05, 2, 0.01), drlLedMat, side * 0.84, 0.91, 2.60);
+                // Doppio proiettore LED circolare
+                addMesh(headlightsGroup, new THREE.CylinderGeometry(0.052, 0.052, 0.04, 18), projectorLedMat, side * 0.80, 1.14, 2.60, Math.PI / 2, 0, 0);
+                addMesh(headlightsGroup, new THREE.CylinderGeometry(0.048, 0.048, 0.04, 18), projectorLedMat, side * 0.80, 1.01, 2.60, Math.PI / 2, 0, 0);
+                // Luce d'angolo ambra
+                addMesh(headlightsGroup, new RoundedBoxGeometry(0.04, 0.08, 0.04, 2, 0.01), amberLedMat, side * 0.96, 1.20, 2.54);
+                // Lente esterna trasparente smussata
+                addMesh(headlightsGroup, new RoundedBoxGeometry(0.33, 0.45, 0.04, 4, 0.018), clearLensMat, side * 0.82, 1.08, 2.63);
+            });
+
+            // Paraurti Anteriore Off-Road Smussato + Skid Plate + Ganci Traino + Fendinebbia
+            const frontBumper = new THREE.Group();
+            frontBumper.name = 'Front_Bumper';
+            bodyGroup.add(frontBumper);
+
+            addMesh(frontBumper, new RoundedBoxGeometry(2.02, 0.25, 0.34, 5, 0.065), satinCharcoalTrim, 0, 0.67, 2.58);
+            // Ali laterali rialzate del paraurti
+            [-1, 1].forEach((side) => {
+                addMesh(frontBumper, new RoundedBoxGeometry(0.36, 0.20, 0.30, 4, 0.05), matteBlackPaint, side * 0.86, 0.72, 2.52, 0, -side * 0.14, 0);
+                // Fendinebbia LED incassato
+                addMesh(frontBumper, new RoundedBoxGeometry(0.14, 0.065, 0.05, 3, 0.015), projectorLedMat, side * 0.68, 0.67, 2.74);
+            });
+            // Presa d'aria inferiore paraurti
+            addMesh(frontBumper, new RoundedBoxGeometry(0.88, 0.11, 0.08, 3, 0.025), darkShutlineMat, 0, 0.66, 2.73);
+            // Piastra paramotore (Skid Plate) in alluminio gunmetal spazzolato
+            addMesh(frontBumper, new RoundedBoxGeometry(1.16, 0.065, 0.58, 4, 0.02), brushedGunmetal, 0, 0.51, 2.46, -0.36, 0, 0, 'Skid_Plate');
+            // 2 Ganci traino anteriori forgiati
+            [-0.44, 0.44].forEach((x) => {
+                addMesh(frontBumper, new THREE.TorusGeometry(0.055, 0.019, 12, 22), brushedGunmetal, x, 0.58, 2.74, Math.PI / 2, 0, 0);
+            });
+
+            // =================================================================
+            // D. CABINA DOPPIA (CREW CAB) CON TUMBLEHOME, PORTE E INTERNI
+            // =================================================================
+            const cabinGroup = new THREE.Group();
+            cabinGroup.name = 'Crew_Cabin';
+            bodyGroup.add(cabinGroup);
+
+            // Corpo inferiore cabina (porte anteriori e posteriori con spigoli smussati)
+            addMesh(cabinGroup, new RoundedBoxGeometry(2.02, 0.66, 1.84, 6, 0.08), matteBlackPaint, 0, 1.00, 0.04, 0, 0, 0, 'Cabin_Lower');
+
+            // Nervatura di carattere (character crease) lungo le fiancate delle portiere
+            [-1, 1].forEach((side) => {
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.04, 0.10, 1.72, 3, 0.02), matteBlackPaint, side * 1.01, 1.12, 0.04);
+                // Linee di fuga scure (shutlines) tra porta anteriore e posteriore
+                addMesh(cabinGroup, new THREE.BoxGeometry(0.015, 0.62, 0.018), darkShutlineMat, side * 1.015, 1.00, 0.02);
+                addMesh(cabinGroup, new THREE.BoxGeometry(0.015, 0.62, 0.018), darkShutlineMat, side * 1.015, 1.00, 0.90);
+            });
+
+            // Tetto rastremato (tumblehome: più stretto della linea di cintura) e smussato
+            addMesh(cabinGroup, new RoundedBoxGeometry(1.66, 0.12, 1.56, 6, 0.055), matteBlackPaint, 0, 1.90, -0.06, 0, 0, 0, 'Cabin_Roof');
+            // Nervature longitudinali stampate sul tetto
+            for (let rx = -0.52; rx <= 0.52; rx += 0.26) {
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.06, 0.025, 1.38, 3, 0.01), matteBlackPaint, rx, 1.96, -0.06);
+            }
+            // Antenna a pinna di squalo (shark-fin)
+            addMesh(cabinGroup, new RoundedBoxGeometry(0.055, 0.09, 0.18, 4, 0.02), glossPianoBlack, 0, 1.99, -0.58, -0.22, 0, 0, 'SharkFin_Antenna');
+
+            // Montanti A (inclinati verso interno e indietro), B (piano black flush) e C
+            [-1, 1].forEach((side) => {
+                // Montante A
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.11, 0.74, 0.13, 4, 0.03), matteBlackPaint, side * 0.84, 1.60, 0.84, -0.52, 0, side * 0.16);
+                // Montante B nero lucido a filo vetro
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.08, 0.62, 0.17, 4, 0.02), glossPianoBlack, side * 0.87, 1.60, 0.02, 0, 0, side * 0.16);
+                // Montante C robusto
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.13, 0.64, 0.24, 4, 0.035), matteBlackPaint, side * 0.84, 1.60, -0.78, 0.08, 0, side * 0.16);
+                // Cornice inferiore finestrini in nero lucido
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.06, 0.04, 1.68, 3, 0.015), glossPianoBlack, side * 0.94, 1.32, 0.02);
+            });
+
+            // Vetri oscurati fotorealistici (inclinati con tumblehome)
+            addMesh(cabinGroup, new RoundedBoxGeometry(1.58, 0.66, 0.035, 3, 0.01), tintedGlassMat, 0, 1.60, 0.84, -0.52, 0, 0, 'Windshield');
+            addMesh(cabinGroup, new RoundedBoxGeometry(1.54, 0.54, 0.035, 3, 0.01), tintedGlassMat, 0, 1.60, -0.84, 0.06, 0, 0, 'Rear_Window');
+            [-1, 1].forEach((side) => {
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.035, 0.56, 1.56, 3, 0.01), tintedGlassMat, side * 0.86, 1.60, 0.02, 0, 0, side * 0.16);
+            });
+
+            // Interni visibili attraverso i vetri oscurati
+            const interiorGroup = new THREE.Group();
+            interiorGroup.name = 'Cabin_Interior';
+            cabinGroup.add(interiorGroup);
+            // Cruscotto + palpebra strumentazione + console centrale
+            addMesh(interiorGroup, new RoundedBoxGeometry(1.54, 0.26, 0.42, 4, 0.05), interiorLeatherMat, 0, 1.28, 0.72);
+            addMesh(interiorGroup, new RoundedBoxGeometry(0.42, 0.12, 0.24, 3, 0.03), interiorLeatherMat, 0.40, 1.42, 0.68);
+            addMesh(interiorGroup, new RoundedBoxGeometry(0.30, 0.34, 1.10, 4, 0.04), interiorLeatherMat, 0, 1.15, 0.18);
+            // Volante (guida a sinistra -> +X)
+            addMesh(interiorGroup, new THREE.TorusGeometry(0.16, 0.022, 12, 24), satinCharcoalTrim, 0.40, 1.40, 0.50, 0.45, 0, 0);
+            // Sedili anteriori sportivi e panca posteriore con poggiatesta
+            [-0.42, 0.42].forEach((x) => {
+                addMesh(interiorGroup, new RoundedBoxGeometry(0.48, 0.52, 0.16, 4, 0.04), interiorLeatherMat, x, 1.38, 0.12, -0.14, 0, 0);
+                addMesh(interiorGroup, new RoundedBoxGeometry(0.24, 0.18, 0.11, 4, 0.035), interiorLeatherMat, x, 1.70, 0.07);
+                addMesh(interiorGroup, new RoundedBoxGeometry(0.54, 0.50, 0.16, 4, 0.04), interiorLeatherMat, x, 1.38, -0.60, -0.10, 0, 0);
+                addMesh(interiorGroup, new RoundedBoxGeometry(0.24, 0.16, 0.11, 4, 0.035), interiorLeatherMat, x, 1.68, -0.64);
+            });
+
+            // Specchietti laterali sagomati in piano black con freccia LED
+            [-1, 1].forEach((side) => {
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.14, 0.07, 0.08, 3, 0.02), satinCharcoalTrim, side * 1.00, 1.37, 0.68);
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.25, 0.18, 0.14, 5, 0.045), glossPianoBlack, side * 1.13, 1.41, 0.64);
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.16, 0.022, 0.025, 2, 0.008), amberLedMat, side * 1.13, 1.41, 0.715);
+            });
+
+            // 4 Maniglie portiere smussate
+            [-1, 1].forEach((side) => {
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.05, 0.055, 0.19, 3, 0.018), glossPianoBlack, side * 1.02, 1.20, 0.24);
+                addMesh(cabinGroup, new RoundedBoxGeometry(0.05, 0.055, 0.19, 3, 0.018), glossPianoBlack, side * 1.02, 1.20, -0.52);
+            });
+
+            // Pedane laterali / Rock sliders heavy-duty smussati
+            [-1, 1].forEach((side) => {
+                addMesh(bodyGroup, new RoundedBoxGeometry(0.20, 0.065, 1.98, 4, 0.022), satinCharcoalTrim, side * 1.04, 0.61, 0.04, 0, 0, 0, 'Rock_Slider');
+            });
+
+            // =================================================================
+            // E. CASSONE POSTERIORE COMPLETAMENTE VUOTO (NO PACCHI) + PORTELLONE
+            // =================================================================
+            const bedGroup = new THREE.Group();
+            bedGroup.name = 'Empty_Cargo_Bed';
+            bodyGroup.add(bedGroup);
+
+            // Fondo cassone con rivestimento spray-in bedliner ondulato
+            addMesh(bedGroup, new RoundedBoxGeometry(1.74, 0.09, 1.72, 4, 0.02), satinCharcoalTrim, 0, 0.80, -1.80, 0, 0, 0, 'Bed_Floor');
+            for (let bx = -0.72; bx <= 0.72; bx += 0.144) {
+                addMesh(bedGroup, new RoundedBoxGeometry(0.048, 0.028, 1.62, 3, 0.01), satinCharcoalTrim, bx, 0.855, -1.80);
+            }
+
+            // Bordi superiori protettivi arrotondati (bed rail caps) e passaruota interni
+            [-1, 1].forEach((side) => {
+                addMesh(bedGroup, new RoundedBoxGeometry(0.18, 0.055, 1.74, 4, 0.022), satinCharcoalTrim, side * 0.91, 1.385, -1.78);
+                // Passaruota interni arrotondati nel cassone
+                addMesh(bedGroup, new RoundedBoxGeometry(0.24, 0.26, 0.78, 5, 0.06), satinCharcoalTrim, side * 0.75, 0.96, -1.62);
+                // Ganci fermacarico agli angoli interni
+                addMesh(bedGroup, new THREE.TorusGeometry(0.028, 0.008, 8, 14), brushedGunmetal, side * 0.81, 0.94, -1.12, 0, Math.PI / 2, 0);
+                addMesh(bedGroup, new THREE.TorusGeometry(0.028, 0.008, 8, 14), brushedGunmetal, side * 0.81, 0.94, -2.44, 0, Math.PI / 2, 0);
+            });
+
+            // Parete anteriore del cassone (dietro la cabina)
+            addMesh(bedGroup, new RoundedBoxGeometry(1.78, 0.56, 0.09, 4, 0.025), satinCharcoalTrim, 0, 1.10, -0.98);
+
+            // Portellone posteriore scolpito e smussato
+            const tailgate = new THREE.Group();
+            tailgate.name = 'Tailgate';
+            bedGroup.add(tailgate);
+            addMesh(tailgate, new RoundedBoxGeometry(1.94, 0.66, 0.14, 5, 0.045), matteBlackPaint, 0, 1.04, -2.62);
+            // Bordo superiore nero satinato del portellone
+            addMesh(tailgate, new RoundedBoxGeometry(1.96, 0.055, 0.16, 4, 0.022), satinCharcoalTrim, 0, 1.385, -2.62);
+            // Pannello centrale orizzontale in contrasto piano black
+            addMesh(tailgate, new RoundedBoxGeometry(1.38, 0.24, 0.04, 4, 0.015), glossPianoBlack, 0, 1.07, -2.69);
+            // Maniglia incassata portellone
+            addMesh(tailgate, new RoundedBoxGeometry(0.26, 0.065, 0.05, 3, 0.018), satinCharcoalTrim, 0, 1.27, -2.69);
+
+            // =================================================================
+            // F. PASSARUOTA ALLARGATI (WIDEBODY FLARES), PARAURTI POST & SCARICHI
+            // =================================================================
+            const flareCoords = [
+                { x: 1.00, z: 1.66, side: 1, front: true },
+                { x: -1.00, z: 1.66, side: -1, front: true },
+                { x: 1.00, z: -1.62, side: 1, front: false },
+                { x: -1.00, z: -1.62, side: -1, front: false }
+            ];
+            flareCoords.forEach((fp, i) => {
+                const flareGroup = new THREE.Group();
+                flareGroup.name = `Widebody_Flare_${i}`;
+                flareGroup.position.set(fp.x, 0.62, fp.z);
+
+                const arch = new THREE.Mesh(
+                    new THREE.TorusGeometry(0.565, 0.082, 14, 28, Math.PI),
+                    satinCharcoalTrim
+                );
+                arch.rotation.y = Math.PI / 2;
+                arch.castShadow = true;
+                arch.receiveShadow = true;
+                flareGroup.add(arch);
+
+                // Luci d'ingombro laterali incassate (ambra davanti, rosso dietro)
+                const marker = new THREE.Mesh(
+                    new RoundedBoxGeometry(0.035, 0.03, 0.095, 2, 0.008),
+                    fp.front ? amberLedMat : rearMarkerRedMat
+                );
+                marker.position.set(fp.side * 0.075, 0.44, fp.front ? 0.36 : -0.36);
+                flareGroup.add(marker);
+
+                bodyGroup.add(flareGroup);
+            });
+
+            // Paraurti posteriore con gradini laterali, gancio traino e doppio scarico
+            const rearBumper = new THREE.Group();
+            rearBumper.name = 'Rear_Bumper';
+            bodyGroup.add(rearBumper);
+
+            addMesh(rearBumper, new RoundedBoxGeometry(2.02, 0.22, 0.28, 5, 0.06), satinCharcoalTrim, 0, 0.67, -2.64);
+            // Alloggiamento targa incassato
+            addMesh(rearBumper, new RoundedBoxGeometry(0.42, 0.16, 0.04, 3, 0.015), darkShutlineMat, 0, 0.67, -2.77);
+            // Gancio traino centrale
+            addMesh(rearBumper, new RoundedBoxGeometry(0.14, 0.12, 0.18, 3, 0.02), satinCharcoalTrim, 0, 0.53, -2.68);
+            // Doppio terminale di scarico gunmetal spazzolato
+            [-0.60, 0.60].forEach((x) => {
+                addMesh(rearBumper, new THREE.CylinderGeometry(0.058, 0.058, 0.28, 20), brushedGunmetal, x, 0.55, -2.68, Math.PI / 2, 0, 0);
+                addMesh(rearBumper, new THREE.CylinderGeometry(0.046, 0.046, 0.29, 16), darkShutlineMat, x, 0.55, -2.69, Math.PI / 2, 0, 0);
+            });
+
+            // =================================================================
+            // G. FARI POSTERIORI 3D FUMÉ, TERZO STOP E LUCI FRENO DINAMICHE
+            // =================================================================
+            const taillightsGroup = new THREE.Group();
+            taillightsGroup.name = 'Taillights';
+            bodyGroup.add(taillightsGroup);
+
+            [-1, 1].forEach((side) => {
+                // Guscio nero lucido avvolgente
+                addMesh(taillightsGroup, new RoundedBoxGeometry(0.20, 0.50, 0.14, 4, 0.035), glossPianoBlack, side * 0.89, 1.06, -2.64);
+                // Barre LED rosse a C (posizione + freno)
+                addMesh(taillightsGroup, new RoundedBoxGeometry(0.055, 0.42, 0.05, 2, 0.012), brakeLedMat, side * 0.93, 1.06, -2.70);
+                addMesh(taillightsGroup, new RoundedBoxGeometry(0.12, 0.055, 0.05, 2, 0.012), brakeLedMat, side * 0.86, 1.24, -2.70);
+                addMesh(taillightsGroup, new RoundedBoxGeometry(0.12, 0.055, 0.05, 2, 0.012), brakeLedMat, side * 0.86, 0.88, -2.70);
+                // Luce retromarcia bianca centrale
+                addMesh(taillightsGroup, new RoundedBoxGeometry(0.085, 0.13, 0.045, 2, 0.01), reverseLedMat, side * 0.86, 1.06, -2.70);
+                // Lente esterna fumé trasparente
+                addMesh(taillightsGroup, new RoundedBoxGeometry(0.21, 0.51, 0.04, 4, 0.018), smokedTailLensMat, side * 0.89, 1.06, -2.725);
+            });
+
+            // Terzo stop LED sul bordo posteriore del tetto cabina
+            addMesh(taillightsGroup, new RoundedBoxGeometry(0.46, 0.05, 0.05, 3, 0.015), brakeLedMat, 0, 1.90, -0.84, 0, 0, 0, 'Third_Brake_Light');
+
+            // PointLight rosse posteriori che si accendono in frenata
+            const brakeLightL = new THREE.PointLight(0xff1414, 0, 6.0, 1.8);
+            brakeLightL.position.set(0.88, 1.06, -2.92);
+            bodySuspension.add(brakeLightL);
+
+            const brakeLightR = new THREE.PointLight(0xff1414, 0, 6.0, 1.8);
+            brakeLightR.position.set(-0.88, 1.06, -2.92);
+            bodySuspension.add(brakeLightR);
+
+            // =================================================================
+            // H. RUOTE OFF-ROAD 35" IPER-DETTAGLIATE (LATHE + TASSELLI 3D + CERCHI)
+            // =================================================================
+            const wheelRadius = 0.465;
+            const wheelWidth = 0.35;
+
+            // Profilo LatheGeometry per pneumatico con spalla panciuta e arrotondata
+            function createTireLatheGeometry() {
+                const hw = wheelWidth * 0.5;
+                const rInner = 0.255;
+                const rOuter = wheelRadius - 0.018;
+                const pts = [
+                    new THREE.Vector2(rInner, -hw * 0.84),
+                    new THREE.Vector2(rInner + 0.05, -hw * 0.96),
+                    new THREE.Vector2(rInner + 0.12, -hw * 1.02),
+                    new THREE.Vector2(rOuter - 0.03, -hw * 0.95),
+                    new THREE.Vector2(rOuter, -hw * 0.78),
+                    new THREE.Vector2(rOuter + 0.005, 0),
+                    new THREE.Vector2(rOuter, hw * 0.78),
+                    new THREE.Vector2(rOuter - 0.03, hw * 0.95),
+                    new THREE.Vector2(rInner + 0.12, hw * 1.02),
+                    new THREE.Vector2(rInner + 0.05, hw * 0.96),
+                    new THREE.Vector2(rInner, hw * 0.84)
+                ];
+                const geo = new THREE.LatheGeometry(pts, 36);
+                geo.rotateZ(Math.PI / 2);
+                geo.computeVertexNormals();
+                return geo;
+            }
+
+            const sharedTireGeo = createTireLatheGeometry();
+            const sharedLugGeo = new RoundedBoxGeometry(wheelWidth * 0.40, 0.030, 0.072, 2, 0.008);
+            const sharedShoulderGeo = new RoundedBoxGeometry(0.045, 0.045, 0.055, 2, 0.01);
+
+            function buildWheelVisual(isLeft) {
+                const spinGroup = new THREE.Group();
+                const outSign = isLeft ? 1 : -1;
+
+                // Carcassa pneumatico arrotondata
+                const tire = new THREE.Mesh(sharedTireGeo, tireRubberMat);
+                tire.castShadow = true;
+                tire.receiveShadow = true;
+                spinGroup.add(tire);
+
+                // Tasselli 3D off-road lungo il battistrada + blocchi spalla
+                const numTreads = 24;
+                for (let i = 0; i < numTreads; i++) {
+                    const baseAngle = (i / numTreads) * Math.PI * 2;
+                    [-0.088, 0.088].forEach((offsetX, rowIdx) => {
+                        const a = baseAngle + rowIdx * (Math.PI / numTreads);
+                        const ty = Math.cos(a) * (wheelRadius - 0.010);
+                        const tz = Math.sin(a) * (wheelRadius - 0.010);
+                        const lug = new THREE.Mesh(sharedLugGeo, treadRubberMat);
+                        lug.position.set(offsetX, ty, tz);
+                        lug.rotation.x = -a;
+                        lug.castShadow = true;
+                        spinGroup.add(lug);
+                    });
+
+                    // Tasselli laterali spalla
+                    if (i % 2 === 0) {
+                        const sa = baseAngle;
+                        const sy = Math.cos(sa) * (wheelRadius - 0.052);
+                        const sz = Math.sin(sa) * (wheelRadius - 0.052);
+                        const sh = new THREE.Mesh(sharedShoulderGeo, treadRubberMat);
+                        sh.position.set(outSign * (wheelWidth * 0.48), sy, sz);
+                        sh.rotation.x = -sa;
+                        spinGroup.add(sh);
+                    }
+                }
+
+                // Cerchio in lega concavo nero lucido (6 doppie razze)
+                const barrel = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.265, 0.265, wheelWidth * 0.84, 28, 1, true),
+                    glossPianoBlack
+                );
+                barrel.rotation.z = Math.PI / 2;
+                spinGroup.add(barrel);
+
+                // Bordo esterno del cerchio (lip)
+                const rimLip = new THREE.Mesh(
+                    new THREE.TorusGeometry(0.262, 0.016, 12, 32),
+                    glossPianoBlack
+                );
+                rimLip.rotation.y = Math.PI / 2;
+                rimLip.position.x = outSign * (wheelWidth * 0.40);
+                spinGroup.add(rimLip);
+
+                // 6 doppie razze concave
+                for (let i = 0; i < 6; i++) {
+                    const a = (i / 6) * Math.PI * 2;
+                    [-0.14, 0.14].forEach((spread) => {
+                        const spoke = new THREE.Mesh(
+                            new RoundedBoxGeometry(0.028, 0.21, 0.026, 2, 0.006),
+                            glossPianoBlack
+                        );
+                        const sa = a + spread;
+                        spoke.position.set(
+                            outSign * (wheelWidth * 0.34),
+                            Math.cos(sa) * 0.145,
+                            Math.sin(sa) * 0.145
+                        );
+                        spoke.rotation.x = -sa;
+                        spoke.rotation.z = outSign * 0.22; // Effetto concavo
+                        spinGroup.add(spoke);
+                    });
+                }
+
+                // Mozzo centrale + 6 dadi ruota gunmetal
+                const hub = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.068, 0.078, 0.055, 20),
+                    glossPianoBlack
+                );
+                hub.rotation.z = Math.PI / 2;
+                hub.position.x = outSign * (wheelWidth * 0.28);
+                spinGroup.add(hub);
+
+                for (let i = 0; i < 6; i++) {
+                    const a = (i / 6) * Math.PI * 2;
+                    const nut = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.028, 6), brushedGunmetal);
+                    nut.rotation.z = Math.PI / 2;
+                    nut.position.set(outSign * (wheelWidth * 0.31), Math.cos(a) * 0.048, Math.sin(a) * 0.048);
+                    spinGroup.add(nut);
+                }
+
+                // Disco freno ventilato metallico (ruota con la ruota)
+                const rotor = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.205, 0.205, 0.026, 28),
+                    brushedGunmetal
+                );
+                rotor.rotation.z = Math.PI / 2;
+                rotor.position.x = -outSign * 0.035;
+                spinGroup.add(rotor);
+
+                return spinGroup;
+            }
+
+            // Pinza freno sportiva fissa (non ruota col battistrada)
+            function buildStationaryCaliper(isLeft) {
+                const outSign = isLeft ? 1 : -1;
+                const caliper = new THREE.Mesh(
+                    new RoundedBoxGeometry(0.075, 0.145, 0.095, 3, 0.018),
+                    caliperCrimsonMat
+                );
+                caliper.position.set(-outSign * 0.035, 0.05, -0.155);
+                caliper.name = isLeft ? 'Brake_Caliper_L' : 'Brake_Caliper_R';
+                return caliper;
+            }
+
+            // Gerarchia Rigged Ruote Anteriori (Steer -> Spin)
+            const wheelFLSteer = new THREE.Group();
+            wheelFLSteer.name = 'Wheel_FL_Steer';
+            wheelFLSteer.position.set(0.99, wheelRadius, 1.66);
+            const wheelFLSpin = buildWheelVisual(true);
+            wheelFLSpin.name = 'Wheel_FL_Spin';
+            wheelFLSteer.add(wheelFLSpin, buildStationaryCaliper(true));
+            root.add(wheelFLSteer);
+
+            const wheelFRSteer = new THREE.Group();
+            wheelFRSteer.name = 'Wheel_FR_Steer';
+            wheelFRSteer.position.set(-0.99, wheelRadius, 1.66);
+            const wheelFRSpin = buildWheelVisual(false);
+            wheelFRSpin.name = 'Wheel_FR_Spin';
+            wheelFRSteer.add(wheelFRSpin, buildStationaryCaliper(false));
+            root.add(wheelFRSteer);
+
+            // Gerarchia Rigged Ruote Posteriori (Solo Spin + Pinze fisse)
+            const wheelRLMount = new THREE.Group();
+            wheelRLMount.name = 'Wheel_RL_Mount';
+            wheelRLMount.position.set(0.99, wheelRadius, -1.62);
+            const wheelRLSpin = buildWheelVisual(true);
+            wheelRLSpin.name = 'Wheel_RL_Spin';
+            wheelRLMount.add(wheelRLSpin, buildStationaryCaliper(true));
+            root.add(wheelRLMount);
+
+            const wheelRRMount = new THREE.Group();
+            wheelRRMount.name = 'Wheel_RR_Mount';
+            wheelRRMount.position.set(-0.99, wheelRadius, -1.62);
+            const wheelRRSpin = buildWheelVisual(false);
+            wheelRRSpin.name = 'Wheel_RR_Spin';
+            wheelRRMount.add(wheelRRSpin, buildStationaryCaliper(false));
+            root.add(wheelRRMount);
+
+            // --- METODI CONTROLLO RIGGING ---
+            function setBraking(isBraking) {
+                if (isBraking) {
+                    brakeLedMat.emissiveIntensity = 5.2;
+                    brakeLightL.intensity = 5.5;
+                    brakeLightR.intensity = 5.5;
+                } else {
+                    brakeLedMat.emissiveIntensity = 0.65;
+                    brakeLightL.intensity = 0;
+                    brakeLightR.intensity = 0;
+                }
+            }
+
+            function setReversing(isReversing) {
+                reverseLedMat.emissiveIntensity = isReversing ? 4.2 : 0.0;
+            }
+
+            return {
+                root,
+                wheelRadius,
+                refs: {
+                    bodySuspension,
+                    wheelFLSteer,
+                    wheelFRSteer,
+                    wheelFLSpin,
+                    wheelFRSpin,
+                    wheelRLSpin,
+                    wheelRRSpin
+                },
+                setBraking,
+                setReversing
+            };
+        }
+
+        // =====================================================================
+        // 4. SETUP SCENA STUDIO 360° PURO (ZERO UI, CYCLORAMA FOTOGRAFICO)
+        // =====================================================================
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xcfd4dc);
+        scene.fog = new THREE.Fog(0xcfd4dc, 18, 48);
+
+        const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 150);
+        // Angolazione iniziale 3/4 anteriore-sinistra da studio fotografico
+        camera.position.set(5.3, 1.95, 5.4);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.08;
+        document.body.appendChild(renderer.domElement);
+
+        // Applica Environment Map procedurale da studio
+        scene.environment = createStudioEnvironment(renderer);
+
+        // OrbitControls 360° fluidi bloccati sul veicolo
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.enablePan = false;
+        controls.minDistance = 3.6;
+        controls.maxDistance = 14.0;
+        controls.minPolarAngle = 0.12;
+        controls.maxPolarAngle = Math.PI / 2 - 0.03;
+        controls.target.set(0, 0.98, 0.05);
+        controls.update();
+
+        // --- ILLUMINAZIONE DA STUDIO AUTOMOTIVE ---
+        const hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x8b93a1, 0.72);
+        scene.add(hemiLight);
+
+        // Key light direzionale morbida ad alta risoluzione
+        const keyLight = new THREE.DirectionalLight(0xfffaf2, 2.35);
+        keyLight.position.set(7.5, 11.5, 8.0);
+        keyLight.castShadow = true;
+        keyLight.shadow.mapSize.set(2048, 2048);
+        keyLight.shadow.camera.near = 2;
+        keyLight.shadow.camera.far = 32;
+        keyLight.shadow.camera.left = -6;
+        keyLight.shadow.camera.right = 6;
+        keyLight.shadow.camera.top = 6;
+        keyLight.shadow.camera.bottom = -6;
+        keyLight.shadow.bias = -0.0004;
+        keyLight.shadow.radius = 3.5;
+        scene.add(keyLight);
+
+        // Fill light fredda laterale
+        const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.95);
+        fillLight.position.set(-9, 5, 4);
+        scene.add(fillLight);
+
+        // Rim light posteriore per staccare la sagoma nero opaco dallo sfondo
+        const rimLight = new THREE.DirectionalLight(0xffffff, 1.35);
+        rimLight.position.set(-4, 6.5, -10);
+        scene.add(rimLight);
+
+        // --- PAVIMENTO CYCLORAMA SENZA GIUNTURE + OMBRA DI CONTATTO AO ---
+        const studioFloor = new THREE.Mesh(
+            new THREE.PlaneGeometry(120, 120),
+            new THREE.MeshStandardMaterial({
+                color: 0xcfd4dc,
+                roughness: 0.88,
+                metalness: 0.02
+            })
+        );
+        studioFloor.rotation.x = -Math.PI / 2;
+        studioFloor.receiveShadow = true;
+        scene.add(studioFloor);
+
+        const contactShadow = new THREE.Mesh(
+            new THREE.PlaneGeometry(3.4, 6.4),
+            new THREE.MeshBasicMaterial({
+                map: createContactShadowTexture(),
+                transparent: true,
+                depthWrite: false
+            })
+        );
+        contactShadow.rotation.x = -Math.PI / 2;
+        contactShadow.position.set(0, 0.004, 0.02);
+        scene.add(contactShadow);
+
+        // Istanzia il Pickup 3D Nero Opaco
+        const truck = createPickupTruck();
+        scene.add(truck.root);
+
+        // =====================================================================
+        // 5. CONTROLLI SILENZIOSI DA TASTIERA + API GLOBALE window.truckRig
+        // =====================================================================
+        const rigState = {
+            steerAngle: 0,      // rad
+            targetSteer: null,  // se impostato via API
+            wheelSpeed: 0,      // m/s
+            apiBraking: false,
+            pitch: 0
+        };
+
+        const keys = {
+            w: false, s: false, a: false, d: false,
+            ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false,
+            Space: false
+        };
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                keys.Space = true;
+            }
+            if (e.key in keys) keys[e.key] = true;
+            const k = e.key.toLowerCase();
+            if (k === 'w' || k === 's' || k === 'a' || k === 'd') keys[k] = true;
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'Space') keys.Space = false;
+            if (e.key in keys) keys[e.key] = false;
+            const k = e.key.toLowerCase();
+            if (k === 'w' || k === 's' || k === 'a' || k === 'd') keys[k] = false;
+        });
+
+        // API pulita esposta globalmente per integrare il modello nel proprio gioco web
+        window.truckRig = {
+            setSteering(rad) {
+                const maxRad = THREE.MathUtils.degToRad(32);
+                rigState.targetSteer = THREE.MathUtils.clamp(rad, -maxRad, maxRad);
+            },
+            setWheelSpeed(metersPerSec) {
+                rigState.wheelSpeed = metersPerSec;
+            },
+            setBraking(isBraking) {
+                rigState.apiBraking = Boolean(isBraking);
+            },
+            getModel() {
+                return truck.root;
+            }
+        };
+
+        // =====================================================================
+        // 6. LOOP DI RENDERING 60FPS & ANIMAZIONE RIGGING
+        // =====================================================================
+        const clock = new THREE.Clock();
+        const maxSteerRad = THREE.MathUtils.degToRad(32);
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = Math.min(clock.getDelta(), 0.05);
+
+            const gas = (keys.w || keys.ArrowUp) ? 1 : 0;
+            const rev = (keys.s || keys.ArrowDown) ? 1 : 0;
+            const left = (keys.a || keys.ArrowLeft) ? 1 : 0;
+            const right = (keys.d || keys.ArrowRight) ? 1 : 0;
+            const spaceBrake = keys.Space;
+
+            // 1. Sterzata fluida ruote anteriori con ritorno a molla al centro
+            let desiredSteer = rigState.targetSteer !== null ? rigState.targetSteer : 0;
+            if (left || right) {
+                rigState.targetSteer = null;
+                desiredSteer = (left - right) * maxSteerRad;
+            }
+            rigState.steerAngle = THREE.MathUtils.lerp(rigState.steerAngle, desiredSteer, Math.min(1, dt * 8.5));
+            truck.refs.wheelFLSteer.rotation.y = rigState.steerAngle;
+            truck.refs.wheelFRSteer.rotation.y = rigState.steerAngle;
+
+            // 2. Rotazione ruote con inerzia (veicolo centrato nello studio 360°)
+            const accelForce = 14.0;
+            const brakeForce = 24.0;
+            let accelNow = 0;
+            let brakingNow = spaceBrake || rigState.apiBraking;
+
+            if (spaceBrake) {
+                if (Math.abs(rigState.wheelSpeed) > 0.1) {
+                    const decel = Math.sign(rigState.wheelSpeed) * brakeForce * dt;
+                    rigState.wheelSpeed = Math.abs(decel) > Math.abs(rigState.wheelSpeed) ? 0 : rigState.wheelSpeed - decel;
+                    accelNow = -Math.sign(rigState.wheelSpeed) * brakeForce;
+                } else {
+                    rigState.wheelSpeed = 0;
+                }
+            } else if (gas) {
+                if (rigState.wheelSpeed < -0.2) {
+                    brakingNow = true;
+                    rigState.wheelSpeed += brakeForce * dt;
+                    accelNow = brakeForce;
+                } else {
+                    rigState.wheelSpeed = Math.min(24.0, rigState.wheelSpeed + accelForce * dt);
+                    accelNow = accelForce;
+                }
+            } else if (rev) {
+                if (rigState.wheelSpeed > 0.2) {
+                    brakingNow = true;
+                    rigState.wheelSpeed -= brakeForce * dt;
+                    accelNow = -brakeForce;
+                } else {
+                    rigState.wheelSpeed = Math.max(-9.0, rigState.wheelSpeed - accelForce * 0.75 * dt);
+                    accelNow = -accelForce * 0.75;
+                }
+            } else {
+                rigState.wheelSpeed *= Math.pow(0.25, dt);
+                if (Math.abs(rigState.wheelSpeed) < 0.04) rigState.wheelSpeed = 0;
+            }
+
+            // Applica rotazione X a tutte e 4 le ruote
+            const deltaAngle = (rigState.wheelSpeed * dt) / truck.wheelRadius;
+            truck.refs.wheelFLSpin.rotation.x += deltaAngle;
+            truck.refs.wheelFRSpin.rotation.x += deltaAngle;
+            truck.refs.wheelRLSpin.rotation.x += deltaAngle;
+            truck.refs.wheelRRSpin.rotation.x += deltaAngle;
+
+            // 3. Beccheggio sospensioni su accelerazione/frenata
+            const targetPitch = THREE.MathUtils.clamp(-accelNow * 0.0018, -0.035, 0.035);
+            rigState.pitch = THREE.MathUtils.lerp(rigState.pitch, targetPitch, Math.min(1, dt * 7));
+            truck.refs.bodySuspension.rotation.x = rigState.pitch;
+
+            // 4. Luci freni e retromarcia
+            const reversingNow = (rigState.wheelSpeed < -0.15) && !brakingNow;
+            truck.setBraking(brakingNow);
+            truck.setReversing(reversingNow);
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        window.onload = function () {
+            animate();
+        };
+    </script>
+</body>
+</html>

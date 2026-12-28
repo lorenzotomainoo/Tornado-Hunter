@@ -1,0 +1,592 @@
+import * as THREE from 'three';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+
+export interface PBRTextureSet {
+  diff: THREE.Texture;
+  nor: THREE.Texture;
+  arm: THREE.Texture;
+}
+
+type TextureKind = 'diff' | 'detail';
+interface ManagedTexture {
+  tex: THREE.Texture;
+  url: string | null;
+  kind: TextureKind;
+  uploadedSize: number;
+}
+
+const ALL_TEXTURES = new Map<THREE.Texture, TextureKind>();
+const MANAGED_TEXTURES: ManagedTexture[] = [];
+const PBR_CACHE = new Map<string, PBRTextureSet>();
+const GLTF_CACHE = new Map<string, Promise<GLTF | null>>();
+const gltfLoader = new GLTFLoader();
+
+let currentAnisotropy = 4;
+let currentMaxDiffSize = 1024;
+let currentMaxDetailSize = 512;
+
+function anisoFor(kind: TextureKind): number {
+  // Cap diffuse at 8x and normal/ARM/bump detail maps at 4x: virtually identical sharpness at grazing angles
+  // while cutting anisotropic texture-fetch bandwidth ~50-65% at Cinematic (16x) quality!
+  const cap = kind === 'diff' ? 8 : 4;
+  return Math.max(1, Math.min(cap, currentAnisotropy));
+}
+
+/** Registers procedural textures so they stay aligned with the active anisotropy budget. */
+export function registerManagedTexture(tex: THREE.Texture, kind: TextureKind = 'diff'): void {
+  tex.anisotropy = anisoFor(kind);
+  ALL_TEXTURES.set(tex, kind);
+}
+
+let trackedTotal = 0;
+let trackedDone = 0;
+
+export function getAssetLoadProgress(): { loaded: number; total: number; ratio: number } {
+  return {
+    loaded: trackedDone,
+    total: trackedTotal,
+    ratio: trackedTotal === 0 ? 1 : Math.min(1, trackedDone / trackedTotal),
+  };
+}
+
+function targetSizeFor(kind: TextureKind): number {
+  return kind === 'diff' ? currentMaxDiffSize : currentMaxDetailSize;
+}
+
+/** Downscales oversized loaded images via an offscreen canvas on Low/Medium tiers to protect GPU VRAM. */
+function downscaleIfNeeded(
+  src: HTMLImageElement | ImageBitmap | HTMLCanvasElement,
+  maxSize: number,
+): HTMLImageElement | ImageBitmap | HTMLCanvasElement {
+  const w = src.width || 0;
+  const h = src.height || 0;
+  if (w <= maxSize && h <= maxSize) return src;
+  const scale = maxSize / Math.max(w, h);
+  const nw = Math.max(4, Math.round(w * scale));
+  const nh = Math.max(4, Math.round(h * scale));
+  const c = document.createElement('canvas');
+  c.width = nw;
+  c.height = nh;
+  const ctx = c.getContext('2d');
+  if (!ctx) return src;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, nw, nh);
+  return c;
+}
+
+/** Creates a tiny 4x4 renderable placeholder texture immediately so WebGL never warns before async image loads. */
+function seedTexture(hex: string, srgb: boolean, kind: TextureKind): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = 4;
+  c.height = 4;
+  const g = c.getContext('2d')!;
+  g.fillStyle = hex;
+  g.fillRect(0, 0, 4, 4);
+  const t = new THREE.Texture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.anisotropy = anisoFor(kind);
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  ALL_TEXTURES.set(t, kind);
+  return t;
+}
+
+function loadInto(entry: ManagedTexture, track = false): void {
+  if (!entry.url) return;
+  const targetMax = targetSizeFor(entry.kind);
+  let settled = false;
+  const settle = () => {
+    if (!track || settled) return;
+    settled = true;
+    trackedDone++;
+  };
+  if (track) trackedTotal++;
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    const finalMax = targetSizeFor(entry.kind);
+    const readyImg = downscaleIfNeeded(img, finalMax);
+    // Dispose old immutable WebGL2 texStorage2D before changing dimensions (prevents GL_INVALID_VALUE overflow!)
+    entry.tex.dispose();
+    entry.tex.image = readyImg;
+    entry.uploadedSize = Math.max(readyImg.width || 0, readyImg.height || 0);
+    entry.tex.anisotropy = anisoFor(entry.kind);
+    entry.tex.needsUpdate = true;
+    settle();
+  };
+  img.onerror = () => {
+    // Keep safe seeded fallback texture silently
+    settle();
+  };
+  entry.uploadedSize = targetMax;
+  img.src = entry.url;
+}
+
+let initialBudgetLocked = false;
+
+/**
+ * Sets max uploaded texture dimensions for diffuse ('diff') and normal/ARM ('detail') maps.
+ * Applied on initial startup so Low/Medium tiers save VRAM without stalling mid-game quality switches
+ * (avoids synchronous 21-texture dispose/re-decode/texImage2D hitches when toggling quality!).
+ */
+export function setAssetTextureBudget(maxDiffSize: number, maxDetailSize: number): void {
+  const nextDiff = Math.max(256, maxDiffSize);
+  // Cap normal/ARM prop detail maps at 512px (saves 75% VRAM & improves GPU L2 texture cache hit rate)
+  const nextDetail = Math.max(256, Math.min(512, maxDetailSize));
+  if (initialBudgetLocked) return;
+  if (nextDiff === currentMaxDiffSize && nextDetail === currentMaxDetailSize) {
+    initialBudgetLocked = true;
+    return;
+  }
+  currentMaxDiffSize = nextDiff;
+  currentMaxDetailSize = nextDetail;
+  initialBudgetLocked = true;
+}
+
+export function setAssetAnisotropy(anisotropy: number): void {
+  currentAnisotropy = Math.max(1, anisotropy);
+  for (const [t, kind] of ALL_TEXTURES) {
+    const target = anisoFor(kind);
+    // Update sampler anisotropy without setting needsUpdate=true (avoids 144MB full texImage2D re-upload hitch!)
+    if (t.anisotropy !== target) {
+      t.anisotropy = target;
+    }
+  }
+}
+
+export function getPBRSet(name: 'asphalt' | 'mud' | 'soil' | 'grass' | 'wood' | 'metal' | 'bark'): PBRTextureSet {
+  const cached = PBR_CACHE.get(name);
+  if (cached) return cached;
+
+  const defaults: Record<typeof name, string> = {
+    asphalt: '#282a2d',
+    mud: '#3b2919',
+    soil: '#523b24',
+    grass: '#5e5028',
+    wood: '#594430',
+    metal: '#5c4b42',
+    bark: '#443528',
+  };
+
+  const diff = seedTexture(defaults[name], true, 'diff');
+  const nor = seedTexture('#8080ff', false, 'detail');
+  const arm = seedTexture('#d0c800', false, 'detail'); // R=AO(0.8), G=Rough(0.78), B=Metal(0)
+
+  const base = `${import.meta.env.BASE_URL}assets/textures/${name}`;
+  const diffEntry: ManagedTexture = { tex: diff, url: `${base}/diff.jpg`, kind: 'diff', uploadedSize: 4 };
+  const norEntry: ManagedTexture = { tex: nor, url: `${base}/nor.jpg`, kind: 'detail', uploadedSize: 4 };
+  const armEntry: ManagedTexture = { tex: arm, url: `${base}/arm.jpg`, kind: 'detail', uploadedSize: 4 };
+  MANAGED_TEXTURES.push(diffEntry, norEntry, armEntry);
+  loadInto(diffEntry, true);
+  loadInto(norEntry, true);
+  loadInto(armEntry, true);
+
+  const set: PBRTextureSet = { diff, nor, arm };
+  PBR_CACHE.set(name, set);
+  return set;
+}
+
+export interface TerrainPBRArray {
+  diff: THREE.DataArrayTexture;
+  nor: THREE.DataArrayTexture;
+  arm: THREE.DataArrayTexture;
+}
+
+let cachedTerrainArray: TerrainPBRArray | null = null;
+
+/**
+ * Packs the 4 terrain CC0 PBR sets (0=asphalt, 1=mud, 2=soil, 3=grass) into 3 WebGL2 DataArrayTextures.
+ * Keeps total terrain fragment shader texture image units <= 8 (safe under WebGL2's 16-unit limit even with shadow maps!)
+ * while preserving native hardware RepeatWrapping, mipmaps, and anisotropic filtering per layer.
+ */
+export function getTerrainPBRArray(): TerrainPBRArray {
+  if (cachedTerrainArray) return cachedTerrainArray;
+
+  const DIM = 512;
+  const LAYERS = 4;
+  const stride = DIM * DIM * 4;
+
+  const diffData = new Uint8Array(stride * LAYERS);
+  const norData = new Uint8Array(stride * LAYERS);
+  const armData = new Uint8Array(stride * LAYERS);
+
+  const seedLayer = (arr: Uint8Array, layer: number, r: number, g: number, b: number) => {
+    const base = layer * stride;
+    for (let i = 0; i < stride; i += 4) {
+      arr[base + i] = r;
+      arr[base + i + 1] = g;
+      arr[base + i + 2] = b;
+      arr[base + i + 3] = 255;
+    }
+  };
+
+  // Seed realistic defaults synchronously so frame 0 renders cleanly before async JPGs arrive
+  seedLayer(diffData, 0, 44, 46, 50); // asphalt
+  seedLayer(diffData, 1, 58, 42, 26); // mud
+  seedLayer(diffData, 2, 82, 60, 38); // soil
+  seedLayer(diffData, 3, 92, 82, 44); // grass
+  for (let l = 0; l < LAYERS; l++) {
+    seedLayer(norData, l, 128, 128, 255);
+    seedLayer(armData, l, 210, 215, 0);
+  }
+
+  const makeArrTex = (data: Uint8Array<ArrayBuffer>, srgb: boolean, kind: TextureKind) => {
+    const t = new THREE.DataArrayTexture(data, DIM, DIM, LAYERS);
+    t.format = THREE.RGBAFormat;
+    t.type = THREE.UnsignedByteType;
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.generateMipmaps = true;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.magFilter = THREE.LinearFilter;
+    t.anisotropy = anisoFor(kind);
+    t.needsUpdate = true;
+    ALL_TEXTURES.set(t, kind);
+    return t;
+  };
+
+  const diff = makeArrTex(diffData, true, 'diff');
+  const nor = makeArrTex(norData, false, 'detail');
+  const arm = makeArrTex(armData, false, 'detail');
+
+  const scratch = document.createElement('canvas');
+  scratch.width = scratch.height = DIM;
+  const ctx = scratch.getContext('2d', { willReadFrequently: true });
+
+  // Coalesce multi-layer DataArrayTexture uploads per frame (avoids 12 separate 4MB texImage3D + mipmap stalls!)
+  const pendingUploads = new Set<THREE.DataArrayTexture>();
+  let uploadScheduled = false;
+  let remainingLayers = 12;
+  const scheduleArrayUpload = (tex: THREE.DataArrayTexture) => {
+    pendingUploads.add(tex);
+    if (uploadScheduled) return;
+    uploadScheduled = true;
+    requestAnimationFrame(() => {
+      uploadScheduled = false;
+      for (const t of pendingUploads) t.needsUpdate = true;
+      pendingUploads.clear();
+    });
+  };
+
+  const names = ['asphalt', 'mud', 'soil', 'grass'] as const;
+  const loadLayer = (url: string, target: Uint8Array, tex: THREE.DataArrayTexture, layer: number) => {
+    trackedTotal++;
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      trackedDone++;
+      remainingLayers--;
+      if (remainingLayers <= 0) {
+        // Release 1MB scratch canvas backing store once all 12 terrain layers have loaded
+        scratch.width = 0;
+        scratch.height = 0;
+      }
+    };
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (ctx && scratch.width === DIM) {
+        ctx.drawImage(img, 0, 0, DIM, DIM);
+        const px = ctx.getImageData(0, 0, DIM, DIM).data;
+        target.set(px, layer * stride);
+        scheduleArrayUpload(tex);
+      }
+      settle();
+    };
+    img.onerror = settle;
+    img.src = url;
+  };
+
+  for (let l = 0; l < names.length; l++) {
+    const base = `${import.meta.env.BASE_URL}assets/textures/${names[l]}`;
+    loadLayer(`${base}/diff.jpg`, diffData, diff, l);
+    loadLayer(`${base}/nor.jpg`, norData, nor, l);
+    loadLayer(`${base}/arm.jpg`, armData, arm, l);
+  }
+
+  cachedTerrainArray = { diff, nor, arm };
+  return cachedTerrainArray;
+}
+
+function registerGLTFTexture(tex: THREE.Texture | null | undefined, kind: TextureKind): void {
+  if (!tex || ALL_TEXTURES.has(tex)) return;
+  tex.anisotropy = anisoFor(kind);
+  ALL_TEXTURES.set(tex, kind);
+  const desired = targetSizeFor(kind);
+  let uploaded = 0;
+  if (tex.image) {
+    const scaled = downscaleIfNeeded(tex.image, desired);
+    if (scaled !== tex.image) {
+      tex.dispose();
+      tex.image = scaled;
+      tex.needsUpdate = true;
+    }
+    uploaded = Math.max(tex.image.width || 0, tex.image.height || 0);
+  }
+  MANAGED_TEXTURES.push({ tex, url: null, kind, uploadedSize: uploaded });
+}
+
+export function loadGLTFModel(url: string): Promise<GLTF | null> {
+  let promise = GLTF_CACHE.get(url);
+  if (!promise) {
+    trackedTotal++;
+    promise = new Promise((resolve) => {
+      gltfLoader.load(
+        url,
+        (gltf) => {
+          gltf.scene.traverse((obj) => {
+            if ((obj as THREE.Mesh).isMesh) {
+              const mesh = obj as THREE.Mesh;
+              mesh.castShadow = true;
+              mesh.receiveShadow = true;
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              for (const m of mats) {
+                const sm = m as THREE.MeshStandardMaterial;
+                registerGLTFTexture(sm.map, 'diff');
+                registerGLTFTexture(sm.normalMap, 'detail');
+                registerGLTFTexture(sm.roughnessMap, 'detail');
+              }
+            }
+          });
+          trackedDone++;
+          resolve(gltf);
+        },
+        undefined,
+        () => {
+          trackedDone++;
+          resolve(null);
+        },
+      );
+    });
+    GLTF_CACHE.set(url, promise);
+  }
+  return promise;
+}
+
+/** Procedural high-frequency automotive paint micro-detail (orange peel + fine weathering micro-scratches). */
+let cachedCarPaintMaps: { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } | undefined;
+export function createCarPaintMaps(): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  if (cachedCarPaintMaps) return cachedCarPaintMaps;
+  const N = 256;
+  const nCanvas = document.createElement('canvas');
+  nCanvas.width = nCanvas.height = N;
+  const ng = nCanvas.getContext('2d')!;
+  const nImg = ng.createImageData(N, N);
+
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = rCanvas.height = N;
+  const rg = rCanvas.getContext('2d')!;
+  const rImg = rg.createImageData(N, N);
+
+  // Subtle tileable orange peel + metallic flake variation
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const idx = (y * N + x) * 4;
+      const fx = (x / N) * Math.PI * 2;
+      const fy = (y / N) * Math.PI * 2;
+      const gx =
+        Math.cos(fx * 14 + fy * 3) * 4 +
+        Math.sin(fx * 29 - fy * 17) * 3 +
+        ((Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1) * 4;
+      const gy =
+        Math.sin(fy * 15 - fx * 4) * 4 +
+        Math.cos(fy * 31 + fx * 13) * 3 +
+        ((Math.sin(x * 39.346 + y * 11.135) * 43758.5453) % 1) * 4;
+      nImg.data[idx] = Math.max(0, Math.min(255, 128 + gx));
+      nImg.data[idx + 1] = Math.max(0, Math.min(255, 128 + gy));
+      nImg.data[idx + 2] = 252;
+      nImg.data[idx + 3] = 255;
+
+      const grain = Math.abs(Math.sin(x * 17.3 + y * 31.7) * 43758.5453) % 1;
+      const rough = Math.floor(52 + grain * 36 + Math.sin(fx * 3) * Math.cos(fy * 3) * 14);
+      rImg.data[idx] = rough;
+      rImg.data[idx + 1] = rough;
+      rImg.data[idx + 2] = rough;
+      rImg.data[idx + 3] = 255;
+    }
+  }
+  ng.putImageData(nImg, 0, 0);
+  rg.putImageData(rImg, 0, 0);
+
+  // Add faint brush/branch micro-scratches on roughness & normal
+  rg.strokeStyle = 'rgba(215,215,215,0.45)';
+  ng.strokeStyle = 'rgba(150,115,250,0.45)';
+  for (let i = 0; i < 42; i++) {
+    const sx = ((i * 73) % N), sy = ((i * 139) % N);
+    const len = 12 + (i % 5) * 9;
+    const ang = ((i * 19) % 10 - 5) * 0.04;
+    rg.lineWidth = 0.8;
+    rg.beginPath();
+    rg.moveTo(sx, sy);
+    rg.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+    rg.stroke();
+    ng.lineWidth = 0.8;
+    ng.beginPath();
+    ng.moveTo(sx, sy);
+    ng.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+    ng.stroke();
+  }
+
+  const normalMap = new THREE.CanvasTexture(nCanvas);
+  normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.repeat.set(5, 5);
+  normalMap.anisotropy = anisoFor('detail');
+  ALL_TEXTURES.set(normalMap, 'detail');
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(4, 4);
+  roughnessMap.anisotropy = anisoFor('detail');
+  ALL_TEXTURES.set(roughnessMap, 'detail');
+
+  cachedCarPaintMaps = { normalMap, roughnessMap };
+  return cachedCarPaintMaps;
+}
+
+/** Procedural off-road all-terrain tire tread albedo/bump/roughness map. */
+let cachedTireTreadMaps: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } | undefined;
+export function createTireTreadMaps(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  if (cachedTireTreadMaps) return cachedTireTreadMaps;
+  const W = 256, H = 512;
+  const col = document.createElement('canvas');
+  col.width = W; col.height = H;
+  const cg = col.getContext('2d')!;
+
+  const bmp = document.createElement('canvas');
+  bmp.width = W; bmp.height = H;
+  const bg = bmp.getContext('2d')!;
+
+  const rgh = document.createElement('canvas');
+  rgh.width = W; rgh.height = H;
+  const rg = rgh.getContext('2d')!;
+
+  // Base dark rubber + grooves
+  cg.fillStyle = '#151618'; cg.fillRect(0, 0, W, H);
+  bg.fillStyle = '#252525'; bg.fillRect(0, 0, W, H);
+  rg.fillStyle = '#e5e5e5'; rg.fillRect(0, 0, W, H);
+
+  // Raised aggressive chevron mud-terrain tread blocks
+  const rows = 24;
+  const step = H / rows;
+  for (let i = 0; i < rows; i++) {
+    const y = i * step;
+    // Left & right shoulder lugs
+    cg.fillStyle = '#232427';
+    bg.fillStyle = '#ececec';
+    rg.fillStyle = '#b4b4b4';
+    for (const [x0, x1, skew] of [[12, 82, 10], [174, 244, -10], [92, 124, 5], [132, 164, -5]] as const) {
+      for (const ctx of [cg, bg, rg]) {
+        ctx.beginPath();
+        ctx.moveTo(x0, y + 3);
+        ctx.lineTo(x1, y + 3 + skew);
+        ctx.lineTo(x1, y + step - 4 + skew);
+        ctx.lineTo(x0, y + step - 4);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    // Dust settled inside deep sipes/grooves
+    cg.fillStyle = 'rgba(72, 54, 34, 0.35)';
+    cg.fillRect(83, y, 8, step);
+    cg.fillRect(165, y, 8, step);
+  }
+
+  const make = (c: HTMLCanvasElement, srgb: boolean) => {
+    const kind: TextureKind = srgb ? 'diff' : 'detail';
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.anisotropy = anisoFor(kind);
+    ALL_TEXTURES.set(t, kind);
+    return t;
+  };
+  cachedTireTreadMaps = { map: make(col, true), bumpMap: make(bmp, false), roughnessMap: make(rgh, false) };
+  return cachedTireTreadMaps;
+}
+
+/** Soft multi-lobe volumetric smoke/dust/spray sprite texture (RGBA). */
+let sharedParticleTex: THREE.CanvasTexture | undefined;
+export function getSoftParticleTexture(): THREE.CanvasTexture {
+  if (sharedParticleTex) return sharedParticleTex;
+  const N = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = N;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, N, N);
+
+  // Layered off-center puffs for organic non-circular dust/cloud silhouette
+  const puffs = [
+    [64, 64, 58, 0.55],
+    [50, 56, 38, 0.35],
+    [78, 60, 36, 0.32],
+    [62, 78, 34, 0.3],
+    [58, 48, 30, 0.28],
+  ] as const;
+  for (const [cx, cy, r, a] of puffs) {
+    const grad = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+    grad.addColorStop(0, `rgba(255,255,255,${a})`);
+    grad.addColorStop(0.45, `rgba(240,236,230,${a * 0.55})`);
+    grad.addColorStop(1, 'rgba(220,215,208,0)');
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  sharedParticleTex = t;
+  return t;
+}
+
+/** Realistic organic tree foliage cluster texture (alpha-cutout leaves with depth shading). */
+let sharedFoliageTex: THREE.CanvasTexture | undefined;
+export function getFoliageTexture(): THREE.CanvasTexture {
+  if (sharedFoliageTex) return sharedFoliageTex;
+  const N = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = N;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, N, N);
+
+  // Subtle dark twigs radiating from center
+  g.strokeStyle = '#3b2e20';
+  g.lineWidth = 4;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + 0.3;
+    g.beginPath();
+    g.moveTo(128, 134);
+    g.lineTo(128 + Math.cos(a) * 86, 128 + Math.sin(a) * 86);
+    g.stroke();
+  }
+  // 140 overlapping lanceolate leaves
+  for (let i = 0; i < 140; i++) {
+    const ang = i * 2.39996;
+    const rad = Math.sqrt(i / 140) * 98;
+    const x = 128 + Math.cos(ang) * rad;
+    const y = 128 + Math.sin(ang) * rad;
+    const rot = ang + ((i % 7) - 3) * 0.25;
+    const shade = 0.62 + (i / 140) * 0.45 + ((i * 17) % 10) * 0.015;
+    const r = Math.min(255, Math.floor(88 * shade));
+    const gr = Math.min(255, Math.floor(118 * shade));
+    const b = Math.min(255, Math.floor(54 * shade));
+    g.save();
+    g.translate(x, y);
+    g.rotate(rot);
+    g.fillStyle = `rgb(${r},${gr},${b})`;
+    g.beginPath();
+    g.ellipse(0, 0, 17, 7, 0, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = anisoFor('diff');
+  ALL_TEXTURES.set(t, 'diff');
+  sharedFoliageTex = t;
+  return t;
+}

@@ -1,0 +1,96 @@
+export interface Clip {
+  id: number;
+  kind?: 'photo' | 'video';
+  score: number;
+  stars: number;
+  seconds: number;
+  label: string;
+  blob: Blob;
+}
+const KEEP = 24;
+
+function db(): Promise<IDBDatabase> {
+  return new Promise((ok, fail) => {
+    const r = indexedDB.open('steppa', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('clips', { keyPath: 'id' });
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => fail(r.error);
+  });
+}
+async function run<T>(mode: IDBTransactionMode, work: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const tx = (await db()).transaction('clips', mode), req = work(tx.objectStore('clips'));
+  return new Promise((ok, fail) => { tx.oncomplete = () => ok(req.result); tx.onerror = () => fail(tx.error); });
+}
+const all = async () => ((await run('readonly', (s) => s.getAll())) as Clip[]).sort((a, b) => b.id - a.id);
+
+/** Pre-warms the local IndexedDB clip store during startup loading so gallery access is instant. */
+export async function warmGalleryStorage(): Promise<number> {
+  try {
+    const count = await run('readonly', (s) => s.count());
+    return typeof count === 'number' ? count : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function createGallery() {
+  const root = document.createElement('div');
+  root.id = 'gallery';
+  root.hidden = true;
+  document.body.appendChild(root);
+  let urls: string[] = [];
+
+  async function save(clip: Clip): Promise<void> {
+    await run('readwrite', (s) => s.put(clip));
+    for (const extra of (await all()).slice(KEEP)) await run('readwrite', (s) => s.delete(extra.id));
+  }
+
+  async function draw(): Promise<void> {
+    const clips = await all();
+    urls.forEach(URL.revokeObjectURL);
+    urls = [];
+    root.innerHTML = '<button class="back">‹</button><h1>Galleria</h1><main></main>';
+    root.querySelector('button')!.onclick = toggle;
+    for (const c of clips) {
+      const url = URL.createObjectURL(c.blob);
+      urls.push(url);
+      const isPhoto = c.kind === 'photo';
+      const card = document.createElement('article');
+      const mediaHtml = isPhoto
+        ? `<img src="${url}" alt="Foto ${c.label}" title="Clicca per ingrandire">`
+        : `<video src="${url}" controls preload="metadata"></video>`;
+      const metaRight = isPhoto ? 'FOTO' : `${c.seconds}s`;
+      const ext = isPhoto
+        ? c.blob.type === 'image/png'
+          ? 'png'
+          : 'jpg'
+        : c.blob.type.startsWith('video/mp4')
+        ? 'mp4'
+        : 'webm';
+      const dlName = isPhoto ? `steppa-foto-${c.id}.${ext}` : `steppa-video-${c.id}.${ext}`;
+      card.innerHTML = `${mediaHtml}
+        <p><b>${'★'.repeat(c.stars)}<i>${'★'.repeat(5 - c.stars)}</i></b><span>${c.score}</span></p>
+        <p><span>${c.label}</span><span>${metaRight}</span></p>
+        <p><a download="${dlName}" href="${url}">Esporta</a><button>Elimina</button></p>`;
+      if (isPhoto) {
+        card.querySelector('img')!.onclick = () => {
+          const lb = document.createElement('div');
+          lb.id = 'lightbox';
+          lb.innerHTML = `<img src="${url}" alt="Foto ${c.label}">`;
+          lb.onclick = () => lb.remove();
+          document.body.appendChild(lb);
+        };
+      }
+      card.querySelector('button')!.onclick = async () => { await run('readwrite', (s) => s.delete(c.id)); await draw(); };
+      root.querySelector('main')!.appendChild(card);
+    }
+  }
+
+  function toggle(): void {
+    root.hidden = !root.hidden;
+    if (!root.hidden) { document.exitPointerLock(); void draw(); }
+    else root.querySelectorAll('video').forEach((v) => v.pause());
+  }
+
+  return { save, toggle, get open() { return !root.hidden; } };
+}

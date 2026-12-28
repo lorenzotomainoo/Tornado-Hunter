@@ -1,0 +1,18 @@
+1) se entro nel tornando la macchina deve essere alzata dal terreno e deve girare intorno al tornado. Adesso gira velocissima su se stessa a caso e non va bene. Deve essere una 
+rotazione reale e soprattutto adesso, anche quando la macchina viene sparata via dal tornado, continua a girare all'impazzata e non va bene. Se è distante la macchina deve ritornare normale.
+
+2) aggiungi il nuovo modello di edificio che ho allegato in modelli (deve spawnare solo ai bordi delle strade e non deve essere molto frequente).
+
+3) la sezione dei tasti nelle impostazioni voglio che appaia come una tastiera minimal con delle linee, che partono dal tasto e vanno fino al testo in cui c'è scritto che fa quel tasto. Deve essere layout QWERTY.
+
+4) quando cambio qualità grafica il sito si blocca per 10 secondi tipo e poi si applicano le modifiche, non va bene. Devo al massimo aspettare un paio di secondi. 
+
+5) il suono del vento fa veramente schifo, cercane qualcuno online e mettilo in loop.
+
+6) il tipo di tornado, la sua forma, il momento della creazione ecc devono essere sempre casuali. Il gioco inizia con il tempo sereno e libero e pian piano si avvicinano le nuvole con un allerta tornado che resta a sinistra in alto, un piccolo banner con solo i dati del tornado e un'icona di pericolo tornado, sempre minimal, come lo stile di tutto il gioco.
+
+7) migliora anche la qualità della fotocamera che adesso è quasi sempre sfocata.
+
+8) quando clicco C e tasto sx voglio che scatti una foto (con effetto sonoro di scatto), mentre se clicco Invio deve partire la schermata per i video e se clicco tasto sx parte il video (sotto deve esserci il timer di registrazione 00:00:00), se lo riclicco si ferma e si salva. Ogni volta che faccio una foto o termino un video deve apparire un piccolo popup che dice "foto salvata in galleria" o "video salvato in galleria" e deve sparire dopo 2 secondi, sempre in tema minimal coerente con il resto del sito.
+
+9) cerca di ottimizzare qualsiasi cosa del codice e del gioco, deve andare fluido anche in qualità cinematografica. Schiera una squadra di 5 agenti (dividendo il lavoro ad ognuno) che deve scandagliare qualsiasi angolo del codice e deve testare tutto, affinché il gioco sia fluido sempre, in qualsiasi occasione.
