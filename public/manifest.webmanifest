@@ -1,0 +1,16 @@
+{
+  "name": "STEPPA — Tornado Hunter",
+  "short_name": "STEPPA",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#141618",
+  "theme_color": "#141618",
+  "icons": [
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

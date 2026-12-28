@@ -1,4 +1,4 @@
-<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>STEPPA</title><meta name="theme-color" content="#141618"><link rel="icon" type="image/svg+xml" href="./favicon.svg"><link rel="icon" type="image/png" sizes="64x64" href="./favicon.png"><link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>STEPPA</title><meta name="theme-color" content="#141618"><link rel="manifest" href="./manifest.webmanifest"><link rel="icon" type="image/svg+xml" href="./favicon.svg"><link rel="icon" type="image/png" sizes="64x64" href="./favicon.png"><link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
 <style>html,body{margin:0;overflow:hidden;background:#111;overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}canvas{display:block;touch-action:none}#dbg{position:fixed;top:14px;right:14px;padding:10px 14px;border-radius:12px;background:#17191bb0;backdrop-filter:blur(8px);color:#e6e1d6;font:13px system-ui;white-space:pre;z-index:12}#toast{position:fixed;left:50%;bottom:66px;transform:translateX(-50%);z-index:25;padding:9px 18px;border-radius:99px;background:#17191bd8;border:1px solid #e8a33d55;backdrop-filter:blur(10px);color:#e6e1d6;font:300 13px/1.2 ui-rounded,"Nunito",system-ui,sans-serif;letter-spacing:.04em;opacity:0;transition:opacity .22s ease;pointer-events:none;box-shadow:0 8px 24px #0006}</style></head>
 <body>
 <div id="loader" role="status" aria-live="polite">
@@ -42,6 +42,24 @@
     <svg class="lh-layer lh-c" viewBox="0 0 800 72" preserveAspectRatio="xMidYMax slice">
       <path d="M114 71 Q117 54 123 39 M119 46 Q123 43 124 38 M392 71 Q396 50 403 31 M399 40 Q403 36 404 30 M397 46 Q394 42 395 37 M676 71 Q680 51 687 34 M683 42 Q687 38 688 33"/>
     </svg>
+  </div>
+</div>
+<div id="rotate-overlay" role="dialog" aria-live="polite" aria-label="Ruota il telefono in orizzontale">
+  <div class="ro-card">
+    <div class="ro-anim" aria-hidden="true">
+      <svg class="ro-arc" viewBox="0 0 120 120">
+        <path d="M90 42 A36 36 0 0 1 78 90"/>
+        <path d="M84 85 L77 91 L76 82"/>
+      </svg>
+      <svg class="ro-phone" viewBox="0 0 64 96">
+        <rect x="10" y="6" width="44" height="84" rx="9" class="rp-body"/>
+        <rect x="15" y="15" width="34" height="62" rx="3" class="rp-screen"/>
+        <line x1="27" y1="10.5" x2="37" y2="10.5" class="rp-spk"/>
+        <circle cx="32" cy="83.5" r="2.2" class="rp-home"/>
+      </svg>
+    </div>
+    <h2>Ruota il telefono</h2>
+    <p>Gira lo schermo in orizzontale per guidare al meglio.</p>
   </div>
 </div>
 <div id="dbg" hidden></div><div id="toast"></div><script type="module" src="/src/main.ts"></script></body></html>
@@ -182,12 +200,13 @@ body.is-mobile #loader .ld-sub{justify-content:center;text-align:center}
 #tornado-alert .ta-data{font-family:inherit;font-weight:300;font-size:13px;line-height:1.2;letter-spacing:.03em;color:#e6e1d6dd;font-variant-numeric:tabular-nums}
 @keyframes alertPulse{0%,100%{opacity:1}50%{opacity:.45}}
 
-/* Mobile Touch Controls (Left Directional Arrows + Right Analog Joystick + Quick Bar) */
-#touch-ui{position:fixed;inset:0;z-index:14;pointer-events:none;touch-action:none}
+/* Mobile Touch Controls (Twin Analog Joysticks + Quick Bar, Zero Labels) */
+#touch-ui{position:fixed;inset:0;z-index:14;pointer-events:none;touch-action:none;-webkit-tap-highlight-color:transparent}
+#touch-ui *{user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 #touch-ui[hidden]{display:none}
-#touch-ui .tc-hamburger{position:fixed;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));pointer-events:auto;z-index:2}
+#touch-ui .tc-hamburger{position:fixed;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));pointer-events:auto;z-index:10}
 #touch-ui.finder-open .tc-hamburger{display:none}
-#touch-ui .tc-top{position:fixed;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));pointer-events:auto}
+#touch-ui .tc-top{position:fixed;top:max(12px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));pointer-events:auto;z-index:10}
 #touch-ui .tc-bar{display:flex;align-items:center;gap:8px}
 #touch-ui .tc-bar[hidden]{display:none}
 #touch-ui .tc-btn,#touch-ui .tc-pill{height:42px;display:inline-flex;align-items:center;justify-content:center;border-radius:12px;border:1px solid #ffffff24;background:#141618c4;backdrop-filter:blur(8px);color:#e6e1d6;box-shadow:0 6px 18px #0006;cursor:pointer;touch-action:none;transition:background .14s,border-color .14s,color .14s,transform .1s}
@@ -198,44 +217,45 @@ body.is-mobile #loader .ld-sub{justify-content:center;text-align:center}
 #touch-ui .tc-btn.on{background:#e8a33d33;border-color:#e8a33d;color:#e8a33d}
 #touch-ui .tc-btn.tc-close{border-color:#ff5a4766;color:#ff8a7a}
 
-#touch-ui .tc-dpad{position:fixed;left:max(18px,env(safe-area-inset-left));bottom:max(18px,env(safe-area-inset-bottom));width:154px;height:154px;border-radius:50%;background:#14161888;border:1px solid #ffffff1c;backdrop-filter:blur(8px);box-shadow:0 10px 28px #0006;pointer-events:auto;touch-action:none}
-#touch-ui .tc-arrow{position:absolute;width:46px;height:46px;border-radius:13px;background:#ffffff12;border:1px solid #ffffff26;color:#e6e1d6dd;display:flex;align-items:center;justify-content:center;pointer-events:none;transition:background .1s,border-color .1s,color .1s,transform .1s,box-shadow .1s}
-#touch-ui .tc-arrow svg{width:22px;height:22px;fill:currentColor}
-#touch-ui .tc-up{top:7px;left:50%;transform:translateX(-50%)}
-#touch-ui .tc-down{bottom:7px;left:50%;transform:translateX(-50%)}
-#touch-ui .tc-left{left:7px;top:50%;transform:translateY(-50%)}
-#touch-ui .tc-right{right:7px;top:50%;transform:translateY(-50%)}
-#touch-ui .tc-up.active{transform:translateX(-50%) scale(.93)}
-#touch-ui .tc-down.active{transform:translateX(-50%) scale(.93)}
-#touch-ui .tc-left.active{transform:translateY(-50%) scale(.93)}
-#touch-ui .tc-right.active{transform:translateY(-50%) scale(.93)}
-#touch-ui .tc-arrow.active{background:#e8a33d55;border-color:#e8a33d;color:#fff;box-shadow:0 0 16px #e8a33d66}
-#touch-ui .tc-dpad-core{position:absolute;left:50%;top:50%;width:12px;height:12px;border-radius:50%;transform:translate(-50%,-50%);background:#e8a33d44;border:1px solid #e8a33d66;pointer-events:none}
-
-#touch-ui .tc-right-pad{position:fixed;right:max(18px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:12px;pointer-events:none}
-#touch-ui .tc-brake{pointer-events:auto;touch-action:none;padding:8px 18px;border-radius:99px;border:1px solid #ffffff28;background:#141618bf;backdrop-filter:blur(8px);color:#e6e1d6dd;font-family:inherit;font-size:12px;font-weight:600;letter-spacing:.12em;box-shadow:0 6px 18px #0006;cursor:pointer;transition:background .12s,border-color .12s,color .12s,transform .1s}
-#touch-ui .tc-brake[hidden]{display:none}
-#touch-ui .tc-brake.active{background:#e8a33d44;border-color:#e8a33d;color:#fff;transform:scale(.95)}
+#touch-ui .tc-joy-left{position:fixed;left:max(20px,env(safe-area-inset-left));bottom:max(18px,env(safe-area-inset-bottom));z-index:4}
+#touch-ui .tc-right-pad{position:fixed;right:max(20px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:12px;pointer-events:none;z-index:4}
 #touch-ui .tc-capture{pointer-events:auto;touch-action:none;width:58px;height:58px;border-radius:50%;padding:0;border:3px solid #e6e1d6dd;background:#14161888;backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;box-shadow:0 8px 24px #0007;cursor:pointer}
 #touch-ui .tc-capture[hidden]{display:none}
 #touch-ui .tc-capture i{display:block;width:38px;height:38px;border-radius:50%;background:#e6e1d6;transition:all .16s ease}
 #touch-ui .tc-capture.video i{background:#ff5a47}
 #touch-ui .tc-capture.rec i{width:22px;height:22px;border-radius:6px;background:#ff3b30}
 
-#touch-ui .tc-joy{position:relative;width:142px;height:142px;border-radius:50%;background:#14161888;border:1px solid #ffffff1c;backdrop-filter:blur(8px);box-shadow:0 10px 28px #0006;pointer-events:auto;touch-action:none;display:flex;align-items:center;justify-content:center}
+#touch-ui .tc-joy{width:138px;height:138px;border-radius:50%;background:#14161888;border:1px solid #ffffff1c;backdrop-filter:blur(8px);box-shadow:0 10px 28px #0006;pointer-events:auto;touch-action:none;display:flex;align-items:center;justify-content:center}
+#touch-ui .tc-joy-right{position:relative}
 #touch-ui .tc-joy-ring{position:absolute;inset:20px;border-radius:50%;border:1px dashed #ffffff26;pointer-events:none;transition:border-color .15s}
-#touch-ui .tc-joy-knob{width:54px;height:54px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#f4f0e838,#1b1e21d8 72%);border:1.5px solid #ffffff44;box-shadow:0 6px 18px #0008,inset 0 1px 3px #ffffff33;pointer-events:none;will-change:transform;transition:border-color .14s,box-shadow .14s}
+#touch-ui .tc-joy-knob{width:52px;height:52px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#f4f0e838,#1b1e21d8 72%);border:1.5px solid #ffffff44;box-shadow:0 6px 18px #0008,inset 0 1px 3px #ffffff33;pointer-events:none;will-change:transform;transition:border-color .14s,box-shadow .14s}
 #touch-ui .tc-joy.active .tc-joy-ring{border-color:#e8a33d77}
 #touch-ui .tc-joy.active .tc-joy-knob{border-color:#e8a33d;box-shadow:0 0 18px #e8a33d66,inset 0 1px 4px #e8a33d55}
 
-/* Mobile HUD & Menu Adaptation (Never overlaps D-pad or Joystick!) */
+/* Portrait Rotate-to-Landscape Popup (Shown automatically on phones held vertically) */
+#rotate-overlay{position:fixed;inset:0;z-index:50;display:none;align-items:center;justify-content:center;padding:24px;background:rgba(14,16,18,.94);backdrop-filter:blur(12px);color:#e6e1d6;text-align:center}
+body.is-mobile.is-portrait #rotate-overlay{display:flex}
+#rotate-overlay .ro-card{display:flex;flex-direction:column;align-items:center;gap:14px;max-width:300px;padding:28px 26px;border-radius:20px;background:#17191bd9;border:1px solid #ffffff1a;box-shadow:0 20px 54px #0008}
+#rotate-overlay .ro-anim{position:relative;width:112px;height:112px;display:flex;align-items:center;justify-content:center}
+#rotate-overlay .ro-arc{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:#e8a33d99;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;will-change:opacity;animation:roArcPulse 2.4s ease-in-out infinite}
+#rotate-overlay .ro-phone{width:54px;height:82px;fill:none;will-change:transform;animation:roTurn 2.4s cubic-bezier(.45,.05,.35,1) infinite}
+#rotate-overlay .rp-body{fill:#141618;stroke:#e6e1d6dd;stroke-width:2.4}
+#rotate-overlay .rp-screen{fill:#e8a33d1f;stroke:#e8a33d88;stroke-width:1.4}
+#rotate-overlay .rp-spk{stroke:#e6e1d666;stroke-width:2;stroke-linecap:round}
+#rotate-overlay .rp-home{fill:#e6e1d688}
+#rotate-overlay h2{margin:0;font-weight:400;font-size:21px;letter-spacing:.04em;color:#f4f0e8}
+#rotate-overlay p{margin:0;font-weight:300;font-size:14.5px;line-height:1.4;color:#e6e1d6aa}
+@keyframes roTurn{0%,16%{transform:rotate(0deg)}48%,78%{transform:rotate(90deg)}100%{transform:rotate(0deg)}}
+@keyframes roArcPulse{0%,14%{opacity:.2}36%,58%{opacity:1}82%,100%{opacity:.2}}
+
+/* Mobile HUD & Menu Adaptation (Never overlaps either Joystick!) */
 body.is-mobile #tornado-alert{top:max(12px,env(safe-area-inset-top));left:calc(max(12px,env(safe-area-inset-left)) + 52px);padding:6px 10px;gap:8px;max-width:42vw}
 body.is-mobile #tornado-alert svg{width:18px;height:18px;flex:0 0 18px}
 body.is-mobile #tornado-alert .ta-title{font-size:11px}
 body.is-mobile #tornado-alert .ta-data{font-size:11.5px}
-body.is-mobile #radar{left:max(14px,env(safe-area-inset-left));top:calc(max(12px,env(safe-area-inset-top)) + 60px);bottom:auto;width:88px;height:88px}
+body.is-mobile #radar{left:max(14px,env(safe-area-inset-left));top:calc(max(12px,env(safe-area-inset-top)) + 60px);bottom:auto;width:84px;height:84px}
 body.is-mobile #meters{left:50%;right:auto;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);align-items:center;gap:4px}
-body.is-mobile #tacho{width:88px;height:88px}
+body.is-mobile #tacho{width:86px;height:86px}
 body.is-mobile #gust{font-size:13px}
 body.is-mobile #compass{top:max(14px,env(safe-area-inset-top));width:200px;font-size:12px}
 body.is-mobile #toast{bottom:auto;top:calc(max(12px,env(safe-area-inset-top)) + 62px)}
@@ -260,24 +280,11 @@ body.is-mobile #menu .opt-val{min-width:40px;font-size:13.5px}
 body.is-mobile #menu input[type=range]{width:clamp(88px,26vw,132px)}
 body.is-mobile #menu .opt-row button{font-size:14px;padding:6px 12px;flex-shrink:0}
 
-/* Portrait Phones: keep D-pad + Joystick spacious side-by-side & lift speedometer cleanly above joystick */
-@media (orientation:portrait){
-  body.is-mobile #touch-ui .tc-btn,body.is-mobile #touch-ui .tc-pill{height:38px}
-  body.is-mobile #touch-ui .tc-btn{width:38px}
-  body.is-mobile #touch-ui .tc-bar{gap:6px}
-  body.is-mobile #touch-ui .tc-dpad{width:140px;height:140px;left:max(14px,env(safe-area-inset-left));bottom:max(22px,env(safe-area-inset-bottom))}
-  body.is-mobile #touch-ui .tc-arrow{width:42px;height:42px}
-  body.is-mobile #touch-ui .tc-joy{width:132px;height:132px}
-  body.is-mobile #touch-ui .tc-right-pad{right:max(14px,env(safe-area-inset-right));bottom:max(22px,env(safe-area-inset-bottom))}
-  body.is-mobile #meters{left:auto;right:max(14px,env(safe-area-inset-right));bottom:calc(max(22px,env(safe-area-inset-bottom)) + 196px);transform:none;align-items:flex-end}
-  body.is-mobile #compass{top:calc(max(12px,env(safe-area-inset-top)) + 52px);width:220px}
-}
 /* Compact Landscape Phones (short height like 844x390) */
 @media (max-height:450px){
-  body.is-mobile #touch-ui .tc-dpad{width:134px;height:134px;bottom:max(12px,env(safe-area-inset-bottom))}
-  body.is-mobile #touch-ui .tc-arrow{width:40px;height:40px}
   body.is-mobile #touch-ui .tc-joy{width:124px;height:124px}
   body.is-mobile #touch-ui .tc-joy-knob{width:46px;height:46px}
+  body.is-mobile #touch-ui .tc-joy-left{bottom:max(12px,env(safe-area-inset-bottom))}
   body.is-mobile #touch-ui .tc-right-pad{bottom:max(12px,env(safe-area-inset-bottom));gap:8px}
   body.is-mobile #tacho{width:76px;height:76px}
   body.is-mobile #menu{gap:6px}

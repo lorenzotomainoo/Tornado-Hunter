@@ -170,9 +170,8 @@ export function createMenu(
     if (document.body.classList.contains('is-mobile')) {
       section.className = 'opt-list touch-help';
       const items: [string, string][] = [
-        ['Frecce sinistra', 'Accelera, retromarcia e sterza (puoi trascinare in diagonale)'],
+        ['Joystick sinistra', 'Muovi e sterza il pickup (o cammina a piedi)'],
         ['Joystick destra', 'Ruota la telecamera o mira con fotocamera e video'],
-        ['Freno', 'Freno a mano del pickup'],
         ['☰ In alto a sinistra', 'Apre le opzioni al centro dello schermo'],
         ['Barra in alto a destra', 'Visuale, fari, foto, video e raddrizza veicolo'],
       ];

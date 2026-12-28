@@ -2,11 +2,6 @@
 
 Gioco 3D browser di storm chasing sviluppato con **Three.js**, **Rapier3D** e **TypeScript**.
 
-## Giocare online (GitHub Pages)
-Una volta abilitato **Settings → Pages → Source: GitHub Actions** nella repository, il gioco sarà giocabile direttamente dal browser all'indirizzo:
-
-`https://lorenzotomainoo.github.io/Tornado-Hunter/`
-
 ## Avvio in locale
 ```bash
 npm install

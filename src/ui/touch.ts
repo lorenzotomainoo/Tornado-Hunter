@@ -48,16 +48,11 @@ export function detectMobileBrowser(): boolean {
   const hasTouch = navigator.maxTouchPoints > 0 || 'ontouchstart' in window;
   const coarsePrimary = window.matchMedia?.('(pointer: coarse)').matches ?? false;
   const shortEdge = Math.min(window.innerWidth, window.innerHeight);
-  // Touch tablets & phones with coarse primary pointer
   if (hasTouch && coarsePrimary && shortEdge <= 1024) return true;
   return false;
 }
 
 const ICONS = {
-  up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6l-6 7h12z"/></svg>',
-  down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 18l-6-7h12z"/></svg>',
-  left: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12l7-6v12z"/></svg>',
-  right: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 12l-7-6v12z"/></svg>',
   menu: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
   view: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.8"/></svg>',
   lights: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 6h-2a6 6 0 0 0 0 12h2zM16 8l4-1.5M16 12h4.5M16 16l4 1.5"/></svg>',
@@ -69,22 +64,111 @@ const ICONS = {
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
 } as const;
 
+interface StickBinding {
+  reset(): void;
+}
+
+function bindJoystick(
+  zone: HTMLElement,
+  knob: HTMLElement,
+  onMove: (nx: number, ny: number) => void,
+  onInteract?: () => void,
+  curvePow = 1.2,
+): StickBinding {
+  let pointerId: number | null = null;
+  let cx = 0;
+  let cy = 0;
+  let radius = 44;
+
+  const update = (clientX: number, clientY: number) => {
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    const clamped = Math.min(dist, radius);
+    const angle = dist > 0.001 ? Math.atan2(dy, dx) : 0;
+    const kx = Math.cos(angle) * clamped;
+    const ky = Math.sin(angle) * clamped;
+    knob.style.transform = `translate3d(${kx.toFixed(1)}px, ${ky.toFixed(1)}px, 0)`;
+
+    const norm = clamped / Math.max(radius, 1);
+    const dead = 0.1;
+    if (norm <= dead) {
+      onMove(0, 0);
+      return;
+    }
+    const scaled = Math.pow((norm - dead) / (1 - dead), curvePow);
+    onMove(Math.cos(angle) * scaled, Math.sin(angle) * scaled);
+  };
+
+  const release = () => {
+    pointerId = null;
+    zone.classList.remove('active');
+    knob.style.transform = 'translate3d(0, 0, 0)';
+    onMove(0, 0);
+  };
+
+  zone.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onInteract?.();
+    if (pointerId !== null) return;
+    pointerId = e.pointerId;
+    try {
+      zone.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore synthetic pointer */
+    }
+    const r = zone.getBoundingClientRect();
+    cx = r.left + r.width * 0.5;
+    cy = r.top + r.height * 0.5;
+    radius = Math.max(28, r.width * 0.37);
+    zone.classList.add('active');
+    update(e.clientX, e.clientY);
+  });
+
+  zone.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    update(e.clientX, e.clientY);
+  });
+
+  const end = (e: PointerEvent) => {
+    if (e.pointerId !== pointerId) return;
+    release();
+  };
+  zone.addEventListener('pointerup', end);
+  zone.addEventListener('pointercancel', end);
+  zone.addEventListener('lostpointercapture', end);
+
+  return { reset: release };
+}
+
+/** Best-effort landscape orientation lock on browsers that support it (Android Chrome / PWA). */
+function tryLockLandscape(): void {
+  try {
+    const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+    if (typeof orient?.lock === 'function') {
+      void orient.lock('landscape').catch(() => {});
+    }
+  } catch {
+    /* iOS Safari / non-fullscreen browsers fall back to the rotate overlay */
+  }
+}
+
 export function createTouchControls(actions: TouchActions): TouchController {
   let enabled = detectMobileBrowser();
+  let isPortrait = false;
   document.body.classList.toggle('is-mobile', enabled);
 
   let throttle = 0;
   let steer = 0;
-  let handbrake = false;
   let lookX = 0;
   let lookY = 0;
 
   let root: HTMLDivElement | null = null;
-  let btnUp: HTMLElement | null = null;
-  let btnDown: HTMLElement | null = null;
-  let btnLeft: HTMLElement | null = null;
-  let btnRight: HTMLElement | null = null;
-  let btnBrake: HTMLElement | null = null;
+  let leftStick: StickBinding | null = null;
+  let rightStick: StickBinding | null = null;
   let btnLights: HTMLElement | null = null;
   let btnPhoto: HTMLElement | null = null;
   let btnVideo: HTMLElement | null = null;
@@ -92,8 +176,6 @@ export function createTouchControls(actions: TouchActions): TouchController {
   let btnCloseFinder: HTMLElement | null = null;
   let driveBar: HTMLElement | null = null;
   let finderBar: HTMLElement | null = null;
-  let joyZone: HTMLElement | null = null;
-  let joyKnob: HTMLElement | null = null;
 
   let lastVisible: boolean | null = null;
   let lastFinderOpen: boolean | null = null;
@@ -101,83 +183,27 @@ export function createTouchControls(actions: TouchActions): TouchController {
   let lastRecording: boolean | null = null;
   let lastLights: boolean | null = null;
 
-  let dpadPointerId: number | null = null;
-  let joyPointerId: number | null = null;
-  let brakePointerId: number | null = null;
-  let joyCenterX = 0;
-  let joyCenterY = 0;
-  let joyRadius = 46;
-
-  function setDpadState(up: boolean, down: boolean, left: boolean, right: boolean): void {
-    throttle = (up ? 1 : 0) - (down ? 1 : 0);
-    steer = (left ? 1 : 0) - (right ? 1 : 0);
-    btnUp?.classList.toggle('active', up);
-    btnDown?.classList.toggle('active', down);
-    btnLeft?.classList.toggle('active', left);
-    btnRight?.classList.toggle('active', right);
-  }
-
-  function updateDpadFromPoint(clientX: number, clientY: number, padEl: HTMLElement): void {
-    const r = padEl.getBoundingClientRect();
-    const cx = r.left + r.width * 0.5;
-    const cy = r.top + r.height * 0.5;
-    const nx = (clientX - cx) / (r.width * 0.5);
-    const ny = (clientY - cy) / (r.height * 0.5);
-    const mag = Math.hypot(nx, ny);
-    if (mag < 0.18) {
-      setDpadState(false, false, false, false);
-      return;
-    }
-    // Generous diagonal sectors so holding Up + sliding Left/Right steers smoothly while accelerating!
-    const up = ny < -0.26;
-    const down = ny > 0.26;
-    const left = nx < -0.26;
-    const right = nx > 0.26;
-    setDpadState(up, down, left, right);
-  }
-
-  function updateJoystickFromPoint(clientX: number, clientY: number): void {
-    const dx = clientX - joyCenterX;
-    const dy = clientY - joyCenterY;
-    const dist = Math.hypot(dx, dy);
-    const clamped = Math.min(dist, joyRadius);
-    const angle = dist > 0.001 ? Math.atan2(dy, dx) : 0;
-    const kx = Math.cos(angle) * clamped;
-    const ky = Math.sin(angle) * clamped;
-
-    if (joyKnob) {
-      joyKnob.style.transform = `translate3d(${kx.toFixed(1)}px, ${ky.toFixed(1)}px, 0)`;
-    }
-
-    const normDist = clamped / Math.max(joyRadius, 1);
-    const deadzone = 0.1;
-    if (normDist <= deadzone) {
-      lookX = 0;
-      lookY = 0;
-      return;
-    }
-    const scaled = (normDist - deadzone) / (1 - deadzone);
-    // Slight nonlinear precision curve: gentle micro-aiming near center, responsive sweep at full tilt
-    const curved = Math.pow(scaled, 1.35);
-    lookX = Math.cos(angle) * curved;
-    lookY = Math.sin(angle) * curved;
-  }
-
-  function releaseJoystick(): void {
-    joyPointerId = null;
+  function resetInputs(): void {
+    leftStick?.reset();
+    rightStick?.reset();
+    throttle = 0;
+    steer = 0;
     lookX = 0;
     lookY = 0;
-    joyZone?.classList.remove('active');
-    if (joyKnob) joyKnob.style.transform = 'translate3d(0, 0, 0)';
   }
 
-  function resetInputs(): void {
-    dpadPointerId = null;
-    brakePointerId = null;
-    handbrake = false;
-    btnBrake?.classList.remove('active');
-    setDpadState(false, false, false, false);
-    releaseJoystick();
+  function syncOrientation(): void {
+    const nextPortrait = enabled && window.innerHeight > window.innerWidth;
+    if (nextPortrait !== isPortrait) {
+      isPortrait = nextPortrait;
+      document.body.classList.toggle('is-portrait', isPortrait);
+      if (isPortrait) resetInputs();
+    }
+  }
+
+  function onAnyInteract(): void {
+    tryLockLandscape();
+    actions.onUserInteract?.();
   }
 
   function mountDom(): void {
@@ -205,18 +231,14 @@ export function createTouchControls(actions: TouchActions): TouchController {
         </div>
       </div>
 
-      <div class="tc-dpad" aria-label="Frecce direzionali">
-        <span class="tc-arrow tc-up" data-dir="up">${ICONS.up}</span>
-        <span class="tc-arrow tc-down" data-dir="down">${ICONS.down}</span>
-        <span class="tc-arrow tc-left" data-dir="left">${ICONS.left}</span>
-        <span class="tc-arrow tc-right" data-dir="right">${ICONS.right}</span>
-        <span class="tc-dpad-core"></span>
+      <div class="tc-joy tc-joy-left" aria-label="Joystick guida">
+        <div class="tc-joy-ring"></div>
+        <div class="tc-joy-knob"></div>
       </div>
 
       <div class="tc-right-pad">
-        <button type="button" class="tc-brake" aria-label="Freno a mano">FRENO</button>
         <button type="button" class="tc-capture" aria-label="Scatta o registra" hidden><i></i></button>
-        <div class="tc-joy" aria-label="Joystick visuale">
+        <div class="tc-joy tc-joy-right" aria-label="Joystick visuale">
           <div class="tc-joy-ring"></div>
           <div class="tc-joy-knob"></div>
         </div>
@@ -230,118 +252,60 @@ export function createTouchControls(actions: TouchActions): TouchController {
     btnPhoto = root.querySelector('[data-act="photo"]');
     btnVideo = root.querySelector('[data-act="video"]');
     btnCloseFinder = root.querySelector('[data-act="close-finder"]');
-    btnBrake = root.querySelector('.tc-brake');
     btnCapture = root.querySelector('.tc-capture');
 
-    const dpad = root.querySelector<HTMLElement>('.tc-dpad')!;
-    btnUp = dpad.querySelector('.tc-up');
-    btnDown = dpad.querySelector('.tc-down');
-    btnLeft = dpad.querySelector('.tc-left');
-    btnRight = dpad.querySelector('.tc-right');
+    const leftZone = root.querySelector<HTMLElement>('.tc-joy-left')!;
+    const leftKnob = leftZone.querySelector<HTMLElement>('.tc-joy-knob')!;
+    const rightZone = root.querySelector<HTMLElement>('.tc-joy-right')!;
+    const rightKnob = rightZone.querySelector<HTMLElement>('.tc-joy-knob')!;
 
-    joyZone = root.querySelector<HTMLElement>('.tc-joy')!;
-    joyKnob = root.querySelector<HTMLElement>('.tc-joy-knob')!;
-
-    // Left D-Pad: supports single tap on any arrow OR sliding thumb smoothly across diagonals
-    dpad.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      actions.onUserInteract?.();
-      if (dpadPointerId !== null) return;
-      dpadPointerId = e.pointerId;
-      try {
-        dpad.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore synthetic pointer */
-      }
-      updateDpadFromPoint(e.clientX, e.clientY, dpad);
-    });
-    dpad.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== dpadPointerId) return;
-      e.preventDefault();
-      updateDpadFromPoint(e.clientX, e.clientY, dpad);
-    });
-    const endDpad = (e: PointerEvent) => {
-      if (e.pointerId !== dpadPointerId) return;
-      dpadPointerId = null;
-      setDpadState(false, false, false, false);
-    };
-    dpad.addEventListener('pointerup', endDpad);
-    dpad.addEventListener('pointercancel', endDpad);
-    dpad.addEventListener('lostpointercapture', endDpad);
+    // Left Analog Joystick: smooth vehicle throttle (-ny) and steering (-nx: left = +1, right = -1)
+    leftStick = bindJoystick(
+      leftZone,
+      leftKnob,
+      (nx, ny) => {
+        throttle = -ny;
+        steer = -nx;
+      },
+      onAnyInteract,
+      1.15,
+    );
 
     // Right Analog Joystick: smooth 360° camera look (chase, cab, viewfinder)
-    joyZone.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      actions.onUserInteract?.();
-      if (joyPointerId !== null) return;
-      joyPointerId = e.pointerId;
-      try {
-        joyZone!.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore synthetic pointer */
-      }
-      const r = joyZone!.getBoundingClientRect();
-      joyCenterX = r.left + r.width * 0.5;
-      joyCenterY = r.top + r.height * 0.5;
-      joyRadius = Math.max(28, r.width * 0.37);
-      joyZone!.classList.add('active');
-      updateJoystickFromPoint(e.clientX, e.clientY);
-    });
-    joyZone.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== joyPointerId) return;
-      e.preventDefault();
-      updateJoystickFromPoint(e.clientX, e.clientY);
-    });
-    const endJoy = (e: PointerEvent) => {
-      if (e.pointerId !== joyPointerId) return;
-      releaseJoystick();
-    };
-    joyZone.addEventListener('pointerup', endJoy);
-    joyZone.addEventListener('pointercancel', endJoy);
-    joyZone.addEventListener('lostpointercapture', endJoy);
-
-    // Handbrake hold button
-    btnBrake?.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      actions.onUserInteract?.();
-      brakePointerId = e.pointerId;
-      handbrake = true;
-      btnBrake?.classList.add('active');
-      try {
-        btnBrake?.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
-    });
-    const endBrake = (e: PointerEvent) => {
-      if (e.pointerId !== brakePointerId) return;
-      brakePointerId = null;
-      handbrake = false;
-      btnBrake?.classList.remove('active');
-    };
-    btnBrake?.addEventListener('pointerup', endBrake);
-    btnBrake?.addEventListener('pointercancel', endBrake);
-    btnBrake?.addEventListener('lostpointercapture', endBrake);
+    rightStick = bindJoystick(
+      rightZone,
+      rightKnob,
+      (nx, ny) => {
+        lookX = nx;
+        lookY = ny;
+      },
+      onAnyInteract,
+      1.35,
+    );
 
     // Viewfinder capture (shutter / record)
     btnCapture?.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      actions.onUserInteract?.();
+      e.stopPropagation();
+      onAnyInteract();
       actions.onCapture();
     });
 
-    // Top bar quick actions
+    // Top bar & hamburger quick actions (fully isolated from joysticks with stopPropagation)
     const bindTap = (sel: string, fn: () => void) => {
       const el = root!.querySelector<HTMLElement>(sel);
       if (!el) return;
       el.addEventListener('pointerdown', (e) => {
         e.preventDefault();
-        actions.onUserInteract?.();
+        e.stopPropagation();
+        onAnyInteract();
         fn();
       });
     };
     bindTap('[data-act="pause"]', () => {
       resetInputs();
+      if (root) root.hidden = true;
+      lastVisible = false;
       actions.onPause();
     });
     bindTap('[data-act="view"]', actions.onCycleView);
@@ -364,7 +328,10 @@ export function createTouchControls(actions: TouchActions): TouchController {
   }
 
   function setEnabled(next: boolean): void {
-    if (next === enabled && (!next || root)) return;
+    if (next === enabled && (!next || root)) {
+      syncOrientation();
+      return;
+    }
     enabled = next;
     document.body.classList.toggle('is-mobile', enabled);
     if (enabled) {
@@ -374,23 +341,28 @@ export function createTouchControls(actions: TouchActions): TouchController {
       if (root) root.hidden = true;
       lastVisible = false;
     }
+    syncOrientation();
   }
 
   if (enabled) mountDom();
+  syncOrientation();
 
-  // Dynamic detection: if a phone user switches orientation, resizes DevTools to mobile, or taps on a coarse touch screen
   const recheck = () => setEnabled(detectMobileBrowser());
   addEventListener('resize', recheck, { passive: true });
   addEventListener('orientationchange', recheck, { passive: true });
   addEventListener(
     'touchstart',
     () => {
-      if (enabled) return;
+      if (enabled) {
+        tryLockLandscape();
+        return;
+      }
       const params = new URLSearchParams(location.search);
       if (params.get('mobile') === '0' || params.get('mobile') === 'false') return;
       const coarse = window.matchMedia?.('(any-pointer: coarse)').matches ?? false;
       if (coarse && Math.min(window.innerWidth, window.innerHeight) <= 1024) {
         setEnabled(true);
+        tryLockLandscape();
       }
     },
     { passive: true },
@@ -399,18 +371,18 @@ export function createTouchControls(actions: TouchActions): TouchController {
 
   function sync(state: TouchSyncState): void {
     if (!enabled || !root) return;
-    if (state.visible !== lastVisible) {
-      lastVisible = state.visible;
-      root.hidden = !state.visible;
-      if (!state.visible) resetInputs();
+    const shouldShow = state.visible && !isPortrait;
+    if (shouldShow !== lastVisible) {
+      lastVisible = shouldShow;
+      root.hidden = !shouldShow;
+      if (!shouldShow) resetInputs();
     }
-    if (!state.visible) return;
+    if (!shouldShow) return;
 
     if (state.finderOpen !== lastFinderOpen) {
       lastFinderOpen = state.finderOpen;
       if (driveBar) driveBar.hidden = state.finderOpen;
       if (finderBar) finderBar.hidden = !state.finderOpen;
-      if (btnBrake) btnBrake.hidden = state.finderOpen;
       if (btnCapture) btnCapture.hidden = !state.finderOpen;
       if (btnCloseFinder) btnCloseFinder.hidden = !state.finderOpen;
       root.classList.toggle('finder-open', state.finderOpen);
@@ -436,19 +408,19 @@ export function createTouchControls(actions: TouchActions): TouchController {
       return enabled;
     },
     get throttle() {
-      return enabled ? throttle : 0;
+      return enabled && !isPortrait ? throttle : 0;
     },
     get steer() {
-      return enabled ? steer : 0;
+      return enabled && !isPortrait ? steer : 0;
     },
     get handbrake() {
-      return enabled ? handbrake : false;
+      return false;
     },
     get lookX() {
-      return enabled ? lookX : 0;
+      return enabled && !isPortrait ? lookX : 0;
     },
     get lookY() {
-      return enabled ? lookY : 0;
+      return enabled && !isPortrait ? lookY : 0;
     },
     sync,
     resetInputs,
