@@ -83,7 +83,7 @@ export function createWorld(scene: THREE.Scene, seed: number, env: Record<string
     workers.push(slot);
   }
 
-  const lodFor = (d: number) => (d <= 1 ? 0 : d <= Math.min(3, radius - 1) ? 1 : 2);
+  const lodFor = (d: number) => (d <= 1 ? 0 : d <= 2 ? 1 : 2);
 
   function release(chunk: Chunk): void {
     scene.remove(chunk.mesh);
@@ -108,6 +108,8 @@ export function createWorld(scene: THREE.Scene, seed: number, env: Record<string
       // so disabling receiveShadow on distant LODs compiles a lighter shader without 9-tap PCF shadows!
       mesh.receiveShadow = r.lod === 0;
       mesh.castShadow = false;
+      // Static terrain chunks only move on install/rebase -> skip 121 Matrix4 rebuilds per frame
+      mesh.matrixAutoUpdate = false;
     } else {
       // Zero-copy swap of transferred Float32Arrays (same byteLength per LOD -> direct gl.bufferSubData upload)
       for (let k = 0; k < ATTR_NAMES.length; k++) {
@@ -118,6 +120,7 @@ export function createWorld(scene: THREE.Scene, seed: number, env: Record<string
       }
     }
     mesh.position.set(r.cx * SIZE - origin.x, 0, r.cz * SIZE - origin.z);
+    mesh.updateMatrix();
     if (old) release(old); // old LOD stays visible until now: no holes
     scene.add(mesh);
     chunks.set(key, { cx: r.cx, cz: r.cz, lod: r.lod, mesh });
@@ -193,7 +196,10 @@ export function createWorld(scene: THREE.Scene, seed: number, env: Record<string
     origin.z += sz;
     local.x -= sx;
     local.z -= sz;
-    for (const c of chunks.values()) c.mesh.position.set(c.cx * SIZE - origin.x, 0, c.cz * SIZE - origin.z);
+    for (const c of chunks.values()) {
+      c.mesh.position.set(c.cx * SIZE - origin.x, 0, c.cz * SIZE - origin.z);
+      c.mesh.updateMatrix();
+    }
   }
 
   /** Reports streaming progress for the core 5x5 terrain horizon (1.28km x 1.28km around player). */

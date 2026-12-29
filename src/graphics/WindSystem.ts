@@ -56,7 +56,11 @@ export class WindSystem {
         this.squallTimer = 4 + Math.random() * (14 - stormIntensity * 8);
         this.squall = (0.25 + Math.random() * 0.75) * (0.2 + stormIntensity * 0.95);
       }
-      this.squall *= Math.exp(-dt * 0.45);
+      if (this.squall > 1e-5) {
+        this.squall *= Math.exp(-dt * 0.45);
+      } else {
+        this.squall = 0;
+      }
 
       // Subtle slow veering of ambient wind direction + rapid jitter in storms
       this.angle += (Math.sin(this.time * 0.13) * 0.04 + Math.sin(this.time * 0.71) * 0.08 * stormIntensity) * dt;

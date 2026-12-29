@@ -6,6 +6,8 @@ export const pad = { throttle: 0, steer: 0 };
 for (const type of ['keydown', 'keyup'] as const)
   addEventListener(type, (e) => {
     if (!e.isTrusted || document.body.dataset.binding) return;
+    // Never let browser native Tab focus-cycling steal keyboard focus into Chrome's address bar / toolbar!
+    if (e.code === 'Tab') e.preventDefault();
     const action = ACTIONS.find(([a]) => bound(a) === e.code)?.[0];
     if (action === e.code) return;
     if (!action && !ACTIONS.some(([a]) => a === e.code)) return;

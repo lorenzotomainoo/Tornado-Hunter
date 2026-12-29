@@ -38,16 +38,6 @@ export function createRig(camera: THREE.PerspectiveCamera, element: HTMLElement)
     reset();
   }
 
-  element.addEventListener('click', () => {
-    if (
-      !suspended &&
-      !document.pointerLockElement &&
-      !document.body.classList.contains('is-mobile') &&
-      typeof element.requestPointerLock === 'function'
-    ) {
-      Promise.resolve(element.requestPointerLock()).catch(() => {});
-    }
-  });
   element.addEventListener('mousedown', (e) => {
     if (e.button === 1) {
       e.preventDefault();

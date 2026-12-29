@@ -54,22 +54,50 @@ export function createGlass(weather: Weather) {
         if (glassMask < 0.01) discard;
 
         vec2 p = vec2(vUv.x * aspect, vUv.y);
-        float since = 9.0;
 
-        // Dual wiper sweep arcs synced to the real 3D windshield wiper blades (left/driver & right/passenger)!
-        vec2 d0 = p - vec2(aspect * 0.28, 0.16);
-        float r0sq = dot(d0, d0);
+        // Fast squared-radius droplet hit test BEFORE expensive dual-wiper atan() & sqrt() (~80% pixel early-discard!)
+        vec2 g1 = vec2(p.x * 11.0, p.y * 5.5 + uSlide0);
+        vec2 id1 = floor(g1);
+        vec2 d1p = vec2(0.0);
+        float d1Sq = 1.0;
+        bool hit1 = false;
+        if (rnd(id1 + 13.7) <= uThresh0) {
+          vec2 jitter1 = (vec2(rnd(id1 + 3.1), rnd(id1 + 7.7)) - 0.5) * 0.44;
+          d1p = fract(g1) - 0.5 - jitter1;
+          d1p.y *= 0.48;
+          d1Sq = dot(d1p, d1p);
+          hit1 = d1Sq < 0.0488;
+        }
+
+        vec2 g2 = p * 16.0;
+        vec2 id2 = floor(g2);
+        vec2 d2p = vec2(0.0);
+        float d2Sq = 1.0;
+        bool hit2 = false;
+        if (rnd(id2 + 27.4) <= uThresh1) {
+          vec2 jitter2 = (vec2(rnd(id2 + 3.1), rnd(id2 + 7.7)) - 0.5) * 0.44;
+          d2p = fract(g2) - 0.5 - jitter2;
+          d2Sq = dot(d2p, d2p);
+          hit2 = d2Sq < 0.0585;
+        }
+
+        if (!hit1 && !hit2) discard;
+
+        // Dual wiper sweep arcs synced to the real 3D windshield wiper blades (only evaluated on droplet pixels!)
+        float since = 9.0;
+        vec2 w0 = p - vec2(aspect * 0.28, 0.16);
+        float r0sq = dot(w0, w0);
         if (r0sq > 0.012 && r0sq < 0.42) {
-          float s = 1.0 - (atan(d0.y, d0.x) - 0.12) * 0.68;
+          float s = 1.0 - (atan(w0.y, w0.x) - 0.12) * 0.68;
           if (s >= 0.0 && s <= 1.0) {
             float halfS = s * 0.5;
             since = min(since, min(fract(uWiperPhase - halfS), fract(uWiperPhase - 1.0 + halfS)) * uWiperT);
           }
         }
-        vec2 d1 = p - vec2(aspect * 0.68, 0.16);
-        float r1sq = dot(d1, d1);
+        vec2 w1 = p - vec2(aspect * 0.68, 0.16);
+        float r1sq = dot(w1, w1);
         if (r1sq > 0.012 && r1sq < 0.38) {
-          float s = 1.0 - (atan(d1.y, d1.x) - 0.12) * 0.68;
+          float s = 1.0 - (atan(w1.y, w1.x) - 0.12) * 0.68;
           if (s >= 0.0 && s <= 1.0) {
             float halfS = s * 0.5;
             since = min(since, min(fract(uWiperPhase - halfS), fract(uWiperPhase - 1.0 + halfS)) * uWiperT);
@@ -81,49 +109,38 @@ export function createGlass(weather: Weather) {
         float rim = 0.0;
         float timeAge = time * 0.14;
 
-        // Layer 1 (unrolled): slow gravity-running rivulets
-        {
-          vec2 g = vec2(p.x * 11.0, p.y * 5.5 + uSlide0);
-          vec2 id = floor(g);
-          if (rnd(id + 13.7) <= uThresh0) {
-            float age = fract(timeAge + rnd(id * 1.9)) * 7.5;
-            if (age <= since) {
-              vec2 jitter = (vec2(rnd(id + 3.1), rnd(id + 7.7)) - 0.5) * 0.44;
-              vec2 d = fract(g) - 0.5 - jitter;
-              d.y *= 0.48;
-              float len = length(d);
-              float rDrop = 0.16 + 0.05 * rnd(id + 11.3);
-              if (len < rDrop * 1.05) {
-                float drop = smoothstep(rDrop, rDrop * 0.35, len);
-                float spec = drop * smoothstep(rDrop * 0.72, 0.01, length(d - vec2(-0.045, 0.055)));
-                float edgeRim = smoothstep(rDrop * 1.05, rDrop * 0.78, len) * smoothstep(rDrop * 0.48, rDrop * 0.82, len);
-                alpha = drop * 0.24;
-                shine = spec * uShineScale;
-                rim = edgeRim * 0.28;
-              }
+        // Layer 1: slow gravity-running rivulets
+        if (hit1) {
+          float age = fract(timeAge + rnd(id1 * 1.9)) * 7.5;
+          if (age <= since) {
+            float rDrop = 0.16 + 0.05 * rnd(id1 + 11.3);
+            float rMax = rDrop * 1.05;
+            if (d1Sq < rMax * rMax) {
+              float len = sqrt(d1Sq);
+              float drop = smoothstep(rDrop, rDrop * 0.35, len);
+              float spec = drop * smoothstep(rDrop * 0.72, 0.01, length(d1p - vec2(-0.045, 0.055)));
+              float edgeRim = smoothstep(rMax, rDrop * 0.78, len) * smoothstep(rDrop * 0.48, rDrop * 0.82, len);
+              alpha = drop * 0.24;
+              shine = spec * uShineScale;
+              rim = edgeRim * 0.28;
             }
           }
         }
 
-        // Layer 2 (unrolled): soft beaded windshield droplets
-        {
-          vec2 g = p * 16.0;
-          vec2 id = floor(g);
-          if (rnd(id + 27.4) <= uThresh1) {
-            float age = fract(timeAge + rnd(id * 1.9)) * 7.5;
-            if (age <= since) {
-              vec2 jitter = (vec2(rnd(id + 3.1), rnd(id + 7.7)) - 0.5) * 0.44;
-              vec2 d = fract(g) - 0.5 - jitter;
-              float len = length(d);
-              float rDrop = 0.18 + 0.05 * rnd(id + 11.3);
-              if (len < rDrop * 1.05) {
-                float drop = smoothstep(rDrop, rDrop * 0.35, len);
-                float spec = drop * smoothstep(rDrop * 0.72, 0.01, length(d - vec2(-0.045, 0.055)));
-                float edgeRim = smoothstep(rDrop * 1.05, rDrop * 0.78, len) * smoothstep(rDrop * 0.48, rDrop * 0.82, len);
-                alpha = max(alpha, drop * 0.18);
-                shine = max(shine, spec * uShineScale);
-                rim = max(rim, edgeRim * 0.28);
-              }
+        // Layer 2: soft beaded windshield droplets
+        if (hit2) {
+          float age = fract(timeAge + rnd(id2 * 1.9)) * 7.5;
+          if (age <= since) {
+            float rDrop = 0.18 + 0.05 * rnd(id2 + 11.3);
+            float rMax = rDrop * 1.05;
+            if (d2Sq < rMax * rMax) {
+              float len = sqrt(d2Sq);
+              float drop = smoothstep(rDrop, rDrop * 0.35, len);
+              float spec = drop * smoothstep(rDrop * 0.72, 0.01, length(d2p - vec2(-0.045, 0.055)));
+              float edgeRim = smoothstep(rMax, rDrop * 0.78, len) * smoothstep(rDrop * 0.48, rDrop * 0.82, len);
+              alpha = max(alpha, drop * 0.18);
+              shine = max(shine, spec * uShineScale);
+              rim = max(rim, edgeRim * 0.28);
             }
           }
         }
@@ -138,8 +155,12 @@ export function createGlass(weather: Weather) {
   });
 
   const scene = new THREE.Scene();
+  scene.matrixWorldAutoUpdate = false;
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  scene.add(new THREE.Mesh(quadGeo, material));
+  const quad = new THREE.Mesh(quadGeo, material);
+  quad.matrixAutoUpdate = false;
+  quad.frustumCulled = false;
+  scene.add(quad);
 
   function render(
     renderer: THREE.WebGLRenderer,

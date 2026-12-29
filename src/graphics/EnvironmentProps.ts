@@ -46,6 +46,7 @@ export class EnvironmentProps {
 
   // American Farmstead (MODELLO_FATTORIA.html)
   private readonly farmParts: THREE.InstancedMesh[] = [];
+  private readonly farmPartShadowFlags: boolean[] = [];
   private readonly farmRotors: THREE.InstancedMesh;
   private readonly farmRotorOffset: THREE.Vector3;
   private readonly farmRotorYaw: number;
@@ -53,33 +54,56 @@ export class EnvironmentProps {
 
   // Rare Roadside Emporium & Wooden Water Tower (MODELLO_EMPORIO_E_TORRE_ACQUA.html)
   private readonly outpostParts: THREE.InstancedMesh[] = [];
+  private readonly outpostPartShadowFlags: boolean[] = [];
   private readonly outpostColliderTemplates: SolidColliderTemplate[];
 
-  // Sculpted Deciduous Trees (MODELLO_QUERCIA.html — Quercia + Meadow variants)
-  private readonly oakWood: THREE.InstancedMesh;
-  private readonly oakCore: THREE.InstancedMesh;
-  private readonly oakFoliage: THREE.InstancedMesh;
+  // Sculpted Deciduous Trees (MODELLO_QUERCIA.html — Quercia + Meadow variants, NO core balls!)
+  // Split into Near (inside shadow frustum, castShadow=true) and Far (outside shadow frustum, castShadow=false)
+  private readonly oakWoodNear: THREE.InstancedMesh;
+  private readonly oakWoodFar: THREE.InstancedMesh;
+  private readonly oakFoliageNear: THREE.InstancedMesh;
+  private readonly oakFoliageFar: THREE.InstancedMesh;
   private readonly oakTrunkR: number;
-  private readonly meadowWood: THREE.InstancedMesh;
-  private readonly meadowCore: THREE.InstancedMesh;
-  private readonly meadowFoliage: THREE.InstancedMesh;
+  private readonly meadowWoodNear: THREE.InstancedMesh;
+  private readonly meadowWoodFar: THREE.InstancedMesh;
+  private readonly meadowFoliageNear: THREE.InstancedMesh;
+  private readonly meadowFoliageFar: THREE.InstancedMesh;
   private readonly meadowTrunkR: number;
 
-  // Sculpted Ranch Fence Bays (MODELLO_STACCIONATA.html — 2.50m modular bays)
+  // Lombardy Poplar Trees (modelli/pioppo_cipressino_3d.glb — LOD bark + curved 4-tri/2-tri leaf cards + 60-tri shadow proxy!)
+  private poplarBarkNear: THREE.InstancedMesh | null = null;
+  private poplarBarkFar: THREE.InstancedMesh | null = null;
+  private poplarLeafNear: THREE.InstancedMesh | null = null;
+  private poplarLeafFar: THREE.InstancedMesh | null = null;
+  private readonly poplarShadowProxy: THREE.InstancedMesh;
+  // Rural Grain Elevator Landmark (modelli/grain_elevator_3d.glb — material-batched with shadow-range split & close-detail LOD!)
+  private readonly elevatorEntries: {
+    nearMesh: THREE.InstancedMesh | null;
+    farMesh: THREE.InstancedMesh;
+    maxDist2: number;
+  }[] = [];
+  private readonly wrapFogMat: (m: THREE.MeshStandardMaterial) => THREE.MeshStandardMaterial;
+  private readonly wrapWindMat: (m: THREE.MeshStandardMaterial) => THREE.MeshStandardMaterial;
+
+  // Sculpted Ranch Fence Bays (MODELLO_STACCIONATA.html — 2.50m modular bays, shadow-range split)
   private readonly fenceSpan: number;
-  private readonly fenceWood: THREE.InstancedMesh;
+  private readonly fenceWoodNear: THREE.InstancedMesh;
+  private readonly fenceWoodFar: THREE.InstancedMesh;
   private readonly fenceSteel: THREE.InstancedMesh;
 
-  // Sculpted Round & Rectangular Hay Bales (MODELLO_BALLA_FIENO.html)
-  private readonly roundHayCore: THREE.InstancedMesh;
+  // Sculpted Round & Rectangular Hay Bales (MODELLO_BALLA_FIENO.html — shadow-range split + close micro-details)
+  private readonly roundHayCoreNear: THREE.InstancedMesh;
+  private readonly roundHayCoreFar: THREE.InstancedMesh;
   private readonly roundHayTwine: THREE.InstancedMesh;
   private readonly roundHayTufts: THREE.InstancedMesh;
-  private readonly rectHayCore: THREE.InstancedMesh;
+  private readonly rectHayCoreNear: THREE.InstancedMesh;
+  private readonly rectHayCoreFar: THREE.InstancedMesh;
   private readonly rectHayTwine: THREE.InstancedMesh;
   private readonly rectHayTufts: THREE.InstancedMesh;
 
   // Highway & Prairie Props + Poly Haven CC0 glTF Barrels & Crates
-  private readonly poles: THREE.InstancedMesh;
+  private readonly polesNear: THREE.InstancedMesh;
+  private readonly polesFar: THREE.InstancedMesh;
   private readonly boulders: THREE.InstancedMesh;
   private readonly diamondSignPosts: THREE.InstancedMesh;
   private readonly diamondSignFaces: THREE.InstancedMesh;
@@ -87,26 +111,48 @@ export class EnvironmentProps {
   private readonly rectSignPosts: THREE.InstancedMesh;
   private readonly rectSignFaces: THREE.InstancedMesh;
   private readonly rectSignIdxAttr: THREE.InstancedBufferAttribute;
-  private barrelMesh: THREE.InstancedMesh | null = null;
-  private crateMesh: THREE.InstancedMesh | null = null;
+  private barrelNear: THREE.InstancedMesh | null = null;
+  private barrelFar: THREE.InstancedMesh | null = null;
+  private crateNear: THREE.InstancedMesh | null = null;
+  private crateFar: THREE.InstancedMesh | null = null;
 
   // Sagging catenary power lines
   private readonly powerLineGeo: THREE.BufferGeometry;
   private readonly powerLinePos: Float32Array;
   private readonly powerLines: THREE.LineSegments;
 
-  // Dynamic windmill rotor transforms & external glTF transforms
+  // Cached world-space instance transforms for O(1)-amortized shadow-range & LOD partitioning
   private readonly rotorOrigins: { lx: number; ly: number; lz: number; cosY: number; sinY: number; scale: number; phase: number }[] = [];
+  private readonly farmCenters: { wx: number; wz: number }[] = [];
+  private readonly outpostCenters: { wx: number; wz: number }[] = [];
+  private readonly oakTransforms: { wx: number; wy: number; wz: number; yaw: number; sx: number; sy: number; r: number; g: number; b: number }[] = [];
+  private readonly meadowTransforms: { wx: number; wy: number; wz: number; yaw: number; sx: number; sy: number; r: number; g: number; b: number }[] = [];
+  private readonly fenceTransforms: { wx: number; wy: number; wz: number; yaw: number }[] = [];
+  private readonly roundHayTransforms: { wx: number; wy: number; wz: number; yaw: number; sc: number }[] = [];
+  private readonly rectHayTransforms: { wx: number; wy: number; wz: number; yaw: number; sc: number }[] = [];
+  private readonly poleTransforms: { wx: number; wy: number; wz: number; yaw: number }[] = [];
   private barrelTransforms: { wx: number; wy: number; wz: number; yaw: number; scale: number }[] = [];
   private crateTransforms: { wx: number; wy: number; wz: number; yaw: number; scale: number }[] = [];
+  private poplarTransforms: { wx: number; wy: number; wz: number; yaw: number; sx: number; sy: number; sz: number; r: number; g: number; b: number }[] = [];
+  private elevatorTransforms: { wx: number; wy: number; wz: number; yaw: number; scale: number }[] = [];
+  private readonly footprints: { wx: number; wz: number; r: number }[] = [];
+  private readonly structureCenters: { wx: number; wz: number }[] = [];
+  private readonly buildingBounds: { wx: number; wz: number; cosY: number; sinY: number; hx: number; hz: number }[] = [];
 
   private lastCellX = Infinity;
   private lastCellZ = Infinity;
+  private lastBucketX = Infinity;
+  private lastBucketZ = Infinity;
+  private lastPlayerX = 0;
+  private lastPlayerZ = 0;
+  private bucketsDirty = true;
   private builtOriginX = 0;
   private builtOriginZ = 0;
   private propRadius = 3;
   private propDensity = 0.85;
   private qualityLevel = 2;
+  private shadowDistance = 72;
+  private shadowsEnabled = true;
   private rotorAngle = 0;
 
   private readonly dummy = new THREE.Object3D();
@@ -170,7 +216,7 @@ export class EnvironmentProps {
             #else
               vec3 instBase = modelMatrix[3].xyz;
             #endif
-            float hFlex = clamp((transformed.y - 2.1) / 6.5, 0.0, 1.0);
+            float hFlex = clamp((transformed.y - 2.1) / 8.5, 0.0, 1.0);
             float wLen = length(windVec.xy);
             vec2 wDir = wLen > 0.01 ? windVec.xy / wLen : vec2(1.0, 0.0);
             float sway = sin(windPhase * 1.45 + instBase.x * 0.11 + instBase.z * 0.09 + transformed.y * 0.55) * (0.12 + wLen * 0.022);
@@ -198,6 +244,8 @@ export class EnvironmentProps {
       mat.customProgramCacheKey = () => 'steppa-oak-wind';
       return mat;
     };
+    this.wrapFogMat = wrapFog;
+    this.wrapWindMat = wrapWindCanopy;
 
     const makeInst = (
       geo: THREE.BufferGeometry,
@@ -223,6 +271,7 @@ export class EnvironmentProps {
     this.farmColliderTemplates = farm.colliders;
     for (const part of farm.parts) {
       this.farmParts.push(makeInst(part.geo, part.mat, 40, part.castShadow, true));
+      this.farmPartShadowFlags.push(part.castShadow);
     }
     this.farmRotors = makeInst(farm.rotorGeo, farm.rotorMat, 40, true, true);
     this.farmRotors.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -232,33 +281,57 @@ export class EnvironmentProps {
     this.outpostColliderTemplates = outpost.colliders;
     for (const part of outpost.parts) {
       this.outpostParts.push(makeInst(part.geo, part.mat, 16, part.castShadow, true));
+      this.outpostPartShadowFlags.push(part.castShadow);
     }
 
-    // 2. Monumental Oak & Meadow Broadleaf Trees (MODELLO_QUERCIA.html)
+    // 2. Monumental Oak & Meadow Broadleaf Trees (MODELLO_QUERCIA.html — dense natural foliage, zero inner balls!)
+    // Pre-allocate instanceColor at max capacity so VAO bindings never reallocate dynamically!
     const oakAssets = buildOakTreeAssets(wrapFog, wrapWindCanopy);
     this.oakTrunkR = oakAssets.quercia.trunkRadius;
     this.meadowTrunkR = oakAssets.meadow.trunkRadius;
-    this.oakWood = makeInst(oakAssets.quercia.woodGeo, oakAssets.barkMat, 180, true, true);
-    this.oakCore = makeInst(oakAssets.quercia.coreGeo, oakAssets.innerCanopyMat, 180, true, true);
-    this.oakFoliage = makeInst(oakAssets.quercia.foliageGeo, oakAssets.foliageMat, 180, false, true);
-    this.meadowWood = makeInst(oakAssets.meadow.woodGeo, oakAssets.barkMat, 180, true, true);
-    this.meadowCore = makeInst(oakAssets.meadow.coreGeo, oakAssets.innerCanopyMat, 180, true, true);
-    this.meadowFoliage = makeInst(oakAssets.meadow.foliageGeo, oakAssets.foliageMat, 180, false, true);
+    this.oakWoodNear = makeInst(oakAssets.quercia.woodGeo, oakAssets.barkMat, 72, true, true);
+    this.oakWoodFar = makeInst(oakAssets.quercia.woodGeo, oakAssets.barkMat, 180, false, true);
+    this.oakFoliageNear = makeInst(oakAssets.quercia.foliageGeo, oakAssets.foliageMat, 72, true, true);
+    this.oakFoliageFar = makeInst(oakAssets.quercia.foliageGeo, oakAssets.foliageMat, 180, false, true);
+    this.meadowWoodNear = makeInst(oakAssets.meadow.woodGeo, oakAssets.barkMat, 72, true, true);
+    this.meadowWoodFar = makeInst(oakAssets.meadow.woodGeo, oakAssets.barkMat, 180, false, true);
+    this.meadowFoliageNear = makeInst(oakAssets.meadow.foliageGeo, oakAssets.foliageMat, 72, true, true);
+    this.meadowFoliageFar = makeInst(oakAssets.meadow.foliageGeo, oakAssets.foliageMat, 180, false, true);
+    this.tmpCol.setRGB(1, 1, 1);
+    this.oakFoliageNear.setColorAt(0, this.tmpCol);
+    this.oakFoliageFar.setColorAt(0, this.tmpCol);
+    this.meadowFoliageNear.setColorAt(0, this.tmpCol);
+    this.meadowFoliageFar.setColorAt(0, this.tmpCol);
+
+    // 2B. Ultra-lean 60-tri shadow-only proxy for Lombardy Poplars (replaces 9,302-tri high-poly bark shadow pass!)
+    // Main pass clips immediately in vertex shader (0 pixels drawn); shadow pass uses Three.js default MeshDepthMaterial!
+    const shadowOnlyMat = new THREE.ShaderMaterial({
+      name: 'steppa-shadow-only',
+      colorWrite: false,
+      depthWrite: false,
+      depthTest: false,
+      vertexShader: 'void main() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }',
+      fragmentShader: 'void main() { discard; }',
+    });
+    this.poplarShadowProxy = makeInst(this.buildPoplarShadowProxyGeo(), shadowOnlyMat, 48, true, false);
 
     // 3. Sculpted Wooden Ranch Fences (MODELLO_STACCIONATA.html)
     const fenceAssets = buildFenceAssets(wrapFog);
     this.fenceSpan = fenceAssets.span;
-    this.fenceWood = makeInst(fenceAssets.woodGeo, fenceAssets.oakMat, 1400, true, true);
-    this.fenceSteel = makeInst(fenceAssets.steelGeo, fenceAssets.steelMat, 1400, false, true);
+    this.fenceWoodNear = makeInst(fenceAssets.woodGeo, fenceAssets.oakMat, 360, true, true);
+    this.fenceWoodFar = makeInst(fenceAssets.woodGeo, fenceAssets.oakMat, 1400, false, true);
+    this.fenceSteel = makeInst(fenceAssets.steelGeo, fenceAssets.steelMat, 320, false, true);
 
     // 4. Sculpted Round & Rectangular Hay Bales (MODELLO_BALLA_FIENO.html)
     const hayAssets = buildHayBaleAssets(wrapFog);
-    this.roundHayCore = makeInst(hayAssets.roundCoreGeo, hayAssets.roundCoreMats, 220, true, true);
-    this.roundHayTwine = makeInst(hayAssets.roundTwineGeo, hayAssets.twineMat, 220, false, true);
-    this.roundHayTufts = makeInst(hayAssets.roundTuftGeo, hayAssets.tuftMat, 220, false, true);
-    this.rectHayCore = makeInst(hayAssets.rectCoreGeo, hayAssets.rectCoreMat, 200, true, true);
-    this.rectHayTwine = makeInst(hayAssets.rectTwineGeo, hayAssets.twineMat, 200, false, true);
-    this.rectHayTufts = makeInst(hayAssets.rectTuftGeo, hayAssets.tuftMat, 200, false, true);
+    this.roundHayCoreNear = makeInst(hayAssets.roundCoreGeo, hayAssets.roundCoreMats, 80, true, true);
+    this.roundHayCoreFar = makeInst(hayAssets.roundCoreGeo, hayAssets.roundCoreMats, 220, false, true);
+    this.roundHayTwine = makeInst(hayAssets.roundTwineGeo, hayAssets.twineMat, 80, false, true);
+    this.roundHayTufts = makeInst(hayAssets.roundTuftGeo, hayAssets.tuftMat, 80, false, true);
+    this.rectHayCoreNear = makeInst(hayAssets.rectCoreGeo, hayAssets.rectCoreMat, 80, true, true);
+    this.rectHayCoreFar = makeInst(hayAssets.rectCoreGeo, hayAssets.rectCoreMat, 200, false, true);
+    this.rectHayTwine = makeInst(hayAssets.rectTwineGeo, hayAssets.twineMat, 80, false, true);
+    this.rectHayTufts = makeInst(hayAssets.rectTuftGeo, hayAssets.tuftMat, 80, false, true);
 
     // 5. Highway Utility Poles, Warning Signs & Prairie Boulders
     const poleWoodMat = wrapFog(
@@ -325,8 +398,10 @@ export class EnvironmentProps {
     const diamondFaceMat = makeAtlasSignMat(diamondAtlas, 3, 2, 'steppa-sign-diamond-atlas');
     const rectFaceMat = makeAtlasSignMat(rectAtlas, 2, 2, 'steppa-sign-rect-atlas');
 
-    // Small low boulders & thin 4cm sign posts skip shadow-map pass (saves shadow draw calls!)
-    this.poles = makeInst(this.buildUtilityPoleGeo(), poleWoodMat, 320, true, true);
+    // Small low boulders & thin 4cm sign posts skip shadow-map pass; utility poles split into Near (shadow) + Far
+    const poleGeo = this.buildUtilityPoleGeo();
+    this.polesNear = makeInst(poleGeo, poleWoodMat, 96, true, true);
+    this.polesFar = makeInst(poleGeo, poleWoodMat, 320, false, true);
     this.boulders = makeInst(this.buildBoulderGeo(), rockMat, 340, false, true);
 
     const diamondBuilt = this.buildDiamondSignGeos();
@@ -426,33 +501,420 @@ export class EnvironmentProps {
       return { geometry: merged, material };
     };
 
-    const [barrelGltf, crateGltf] = await Promise.all([
+    const [barrelGltf, crateGltf, poplarGltf, elevatorGltf] = await Promise.all([
       loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/barrel/Barrel_01_1k.gltf`),
       loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/crate/wooden_crate_01_1k.gltf`),
+      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/pioppo_cipressino_3d.glb`),
+      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/grain_elevator_3d.glb`),
     ]);
+
+    const regMatTex = (m: THREE.MeshStandardMaterial) => {
+      if (m.map) registerManagedTexture(m.map, 'diff');
+      if (m.normalMap) registerManagedTexture(m.normalMap, 'detail');
+      if (m.roughnessMap) registerManagedTexture(m.roughnessMap, 'detail');
+      if (m.metalnessMap && m.metalnessMap !== m.roughnessMap) registerManagedTexture(m.metalnessMap, 'detail');
+      if (m.aoMap && m.aoMap !== m.roughnessMap) registerManagedTexture(m.aoMap, 'detail');
+    };
+    const makeExtInst = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      max: number,
+      castShadow: boolean,
+      receiveShadow = true,
+    ) => {
+      const im = new THREE.InstancedMesh(geo, mat, max);
+      im.count = 0;
+      im.visible = false;
+      im.castShadow = castShadow;
+      im.receiveShadow = receiveShadow;
+      im.frustumCulled = false;
+      this.group.add(im);
+      return im;
+    };
 
     if (barrelGltf) {
       const built = extractMerged(barrelGltf.scene, 1.15);
       if (built) {
-        this.barrelMesh = new THREE.InstancedMesh(built.geometry, built.material, 140);
-        this.barrelMesh.castShadow = true;
-        this.barrelMesh.receiveShadow = true;
-        this.barrelMesh.frustumCulled = false;
-        this.group.add(this.barrelMesh);
-        this.applyExternalTransforms(this.builtOriginX, this.builtOriginZ);
+        if ((built.material as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+          const std = built.material as THREE.MeshStandardMaterial;
+          regMatTex(std);
+          this.wrapFogMat(std);
+        }
+        this.barrelNear = makeExtInst(built.geometry, built.material, 48, true, true);
+        this.barrelFar = makeExtInst(built.geometry, built.material, 120, false, true);
+        this.bucketsDirty = true;
       }
     }
     if (crateGltf) {
       const built = extractMerged(crateGltf.scene, 1.15);
       if (built) {
-        this.crateMesh = new THREE.InstancedMesh(built.geometry, built.material, 100);
-        this.crateMesh.castShadow = true;
-        this.crateMesh.receiveShadow = true;
-        this.crateMesh.frustumCulled = false;
-        this.group.add(this.crateMesh);
-        this.applyExternalTransforms(this.builtOriginX, this.builtOriginZ);
+        if ((built.material as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+          const std = built.material as THREE.MeshStandardMaterial;
+          regMatTex(std);
+          this.wrapFogMat(std);
+        }
+        this.crateNear = makeExtInst(built.geometry, built.material, 40, true, true);
+        this.crateFar = makeExtInst(built.geometry, built.material, 100, false, true);
+        this.bucketsDirty = true;
       }
     }
+    if (poplarGltf) {
+      const barkGeos: THREE.BufferGeometry[] = [];
+      const leafGeos: THREE.BufferGeometry[] = [];
+      let barkMat: THREE.MeshStandardMaterial | null = null;
+      let leafMat: THREE.MeshStandardMaterial | null = null;
+      // Preserve vertex 'color' (COLOR_0) since GLTFLoader enables vertexColors=true on both poplar materials!
+      const keep = new Set(['position', 'normal', 'uv', 'color']);
+
+      poplarGltf.scene.updateMatrixWorld(true);
+      poplarGltf.scene.traverse((o) => {
+        if (!(o as THREE.Mesh).isMesh) return;
+        const m = o as THREE.Mesh;
+        const raw = (Array.isArray(m.material) ? m.material[0]! : m.material) as THREE.MeshStandardMaterial;
+        const isLeaves =
+          raw.alphaTest > 0 ||
+          raw.transparent ||
+          /leaf|leaves|foliage|chioma|fogl/i.test(raw.name || m.name || '');
+
+        const g = m.geometry.clone();
+        g.applyMatrix4(m.matrixWorld);
+        for (const k of Object.keys(g.attributes)) {
+          if (!keep.has(k)) g.deleteAttribute(k);
+        }
+        const clean = g.index ? g.toNonIndexed() : g;
+        if (clean !== g) g.dispose();
+
+        if (isLeaves) {
+          // Blend flat leaf-card normals softly outward from the columnar crown axis
+          // for lush volumetric daylight shading & soft sky fill
+          const posAttr = clean.getAttribute('position');
+          const normAttr = clean.getAttribute('normal');
+          if (posAttr && normAttr) {
+            const vp = new THREE.Vector3();
+            const vn = new THREE.Vector3();
+            const vs = new THREE.Vector3();
+            for (let vi = 0; vi < posAttr.count; vi++) {
+              vp.fromBufferAttribute(posAttr, vi);
+              vn.fromBufferAttribute(normAttr, vi);
+              vs.set(vp.x, (vp.y - 7.2) * 0.28 + 0.55, vp.z);
+              if (vs.lengthSq() < 1e-4) vs.set(0, 1, 0);
+              vs.normalize().lerp(vn, 0.25).normalize();
+              normAttr.setXYZ(vi, vs.x, vs.y, vs.z);
+            }
+            normAttr.needsUpdate = true;
+          }
+          leafGeos.push(clean);
+          if (!leafMat) {
+            leafMat = raw.clone();
+            leafMat.alphaTest = Math.max(0.4, leafMat.alphaTest || 0.4);
+            leafMat.transparent = false;
+            leafMat.side = THREE.DoubleSide;
+            // Clear glossy/metallic packed ARM map (which had low G roughness + high B metallic causing mirror-blue sky reflection)
+            leafMat.roughnessMap = null;
+            leafMat.metalnessMap = null;
+            leafMat.normalMap = null;
+            leafMat.roughness = 0.68;
+            leafMat.metalness = 0.0;
+            leafMat.envMapIntensity = 0.65;
+            leafMat.color.setRGB(1.08, 1.12, 1.0);
+            if (leafMat.map) leafMat.map.colorSpace = THREE.SRGBColorSpace;
+            regMatTex(leafMat);
+            this.wrapWindMat(leafMat);
+          }
+        } else {
+          barkGeos.push(clean);
+          if (!barkMat) {
+            barkMat = raw.clone();
+            barkMat.side = THREE.FrontSide;
+            barkMat.roughnessMap = null;
+            barkMat.metalnessMap = null;
+            barkMat.roughness = 0.9;
+            barkMat.metalness = 0.0;
+            barkMat.envMapIntensity = 0.55;
+            barkMat.color.setRGB(1.05, 1.04, 1.02);
+            if (barkMat.normalScale) barkMat.normalScale.set(0.85, 0.85);
+            if (barkMat.map) barkMat.map.colorSpace = THREE.SRGBColorSpace;
+            regMatTex(barkMat);
+            this.wrapFogMat(barkMat);
+          }
+        }
+      });
+
+      const MAX_POPLARS = 96;
+      const MAX_POPLARS_NEAR = 48;
+      if (barkGeos.length && barkMat) {
+        const mergedBark = mergeGeometries(barkGeos, false);
+        barkGeos.forEach((g) => g.dispose());
+        if (mergedBark) {
+          // Near poplars use full GLB bark (castShadow=false — 60-tri poplarShadowProxy casts crisp columnar shadows!)
+          // Far poplars (>115m) use a 24-tri tapered trunk matching GLB COLOR_0 (194x fewer bark tris!)
+          this.poplarBarkNear = makeExtInst(mergedBark, barkMat, MAX_POPLARS_NEAR, false, true);
+          this.poplarBarkFar = makeExtInst(this.buildPoplarFarBarkGeo(), barkMat, MAX_POPLARS, false, true);
+        }
+      }
+      if (leafGeos.length && leafMat) {
+        const mergedLeaf = mergeGeometries(leafGeos, false);
+        leafGeos.forEach((g) => g.dispose());
+        if (mergedLeaf) {
+          // Collapse each 12-tri 2x3 leaf card into a 4-tri curved cup (Near: 2,928 tris, 3x less)
+          // and every-2nd 2-tri slightly expanded quad (Far: 732 tris, 12x less), preserving COLOR_0 & spherical normals!
+          const nearLeafGeo = this.buildPoplarLeafLOD(mergedLeaf, 'near');
+          const farLeafGeo = this.buildPoplarLeafLOD(mergedLeaf, 'far');
+          if (nearLeafGeo !== mergedLeaf) mergedLeaf.dispose();
+          this.poplarLeafNear = makeExtInst(nearLeafGeo, leafMat, MAX_POPLARS_NEAR, false, true);
+          this.poplarLeafFar = makeExtInst(farLeafGeo, leafMat, MAX_POPLARS, false, true);
+          this.tmpCol.setRGB(1, 1, 1);
+          this.poplarLeafNear.setColorAt(0, this.tmpCol);
+          this.poplarLeafFar.setColorAt(0, this.tmpCol);
+        }
+      }
+      this.bucketsDirty = true;
+    }
+
+    if (elevatorGltf) {
+      // Collapse 270 meshes by material -> material-batched InstancedMeshes with selective shadow casting & detail LOD!
+      // Only the 5 large architectural bodies cast shadows (16k tris instead of 56k, ONLY when elevator is within shadow range!).
+      const STRUCTURAL_SHADOW_MATS = new Set([
+        'Elevator_Corrugated_Steel',
+        'Hopper_Bin_Galvanized',
+        'Elevator_Roof_Metal',
+        'Poured_Concrete_Mat',
+        'Vintage_Green_Timber',
+      ]);
+      const CLOSE_DETAIL_MATS = new Set(['Burlap_Grain_Sack', 'WorkLight_Bulb_Mat']);
+      const MID_DETAIL_MATS = new Set([
+        'Structural_Dark_Steel',
+        'Weathered_Cream_Trim',
+        'Safety_Yellow_Paint',
+        'Weathered_Rusted_Iron',
+      ]);
+
+      const groups = new Map<THREE.Material, { name: string; mat: THREE.MeshStandardMaterial; geos: THREE.BufferGeometry[] }>();
+      const keep = new Set(['position', 'normal', 'uv']);
+
+      elevatorGltf.scene.updateMatrixWorld(true);
+      elevatorGltf.scene.traverse((o) => {
+        if (!(o as THREE.Mesh).isMesh) return;
+        const m = o as THREE.Mesh;
+        const raw = Array.isArray(m.material) ? m.material[0]! : m.material;
+        const g = m.geometry.clone();
+        g.applyMatrix4(m.matrixWorld);
+        for (const k of Object.keys(g.attributes)) {
+          if (!keep.has(k)) g.deleteAttribute(k);
+        }
+        const clean = g.index ? g.toNonIndexed() : g;
+        if (clean !== g) g.dispose();
+        if (!clean.getAttribute('uv')) {
+          clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(clean.getAttribute('position').count * 2), 2));
+        }
+
+        let entry = groups.get(raw);
+        if (!entry) {
+          const cloned = raw.clone() as THREE.MeshStandardMaterial;
+          const phys = cloned as unknown as THREE.MeshPhysicalMaterial;
+          if (phys.isMeshPhysicalMaterial && phys.transmission > 0) {
+            phys.transmission = 0;
+            phys.transparent = true;
+            phys.opacity = Math.max(0.62, phys.opacity || 0.72);
+            phys.depthWrite = false;
+          }
+          if (cloned.isMeshStandardMaterial) {
+            cloned.envMapIntensity = cloned.transparent ? 0.9 : 0.72;
+            if (cloned.map) cloned.map.colorSpace = THREE.SRGBColorSpace;
+            regMatTex(cloned);
+            this.wrapFogMat(cloned);
+          }
+          entry = { name: raw.name || '', mat: cloned, geos: [] };
+          groups.set(raw, entry);
+        }
+        entry.geos.push(clean);
+      });
+
+      const MAX_ELEVATORS = 12;
+      for (const { name, mat, geos } of groups.values()) {
+        if (!geos.length) continue;
+        const merged = mergeGeometries(geos, false);
+        geos.forEach((g) => g.dispose());
+        if (!merged) continue;
+        const isShadowStruct = !mat.transparent && STRUCTURAL_SHADOW_MATS.has(name);
+        const nearMesh = isShadowStruct ? makeExtInst(merged, mat, 6, true, true) : null;
+        const farMesh = makeExtInst(merged, mat, MAX_ELEVATORS, false, true);
+        const maxDist2 = CLOSE_DETAIL_MATS.has(name)
+          ? 145 * 145
+          : MID_DETAIL_MATS.has(name)
+          ? 240 * 240
+          : Infinity;
+        this.elevatorEntries.push({ nearMesh, farMesh, maxDist2 });
+      }
+      this.bucketsDirty = true;
+    }
+
+    if (this.lastCellX !== Infinity) {
+      this.refreshDistanceBuckets(this.lastPlayerX, this.lastPlayerZ);
+    }
+  }
+
+  /** Slender 60-tri trunk + inner columnar crown proxy for Lombardy Poplar shadow pass (0 main-pass pixels!). */
+  private buildPoplarShadowProxyGeo(): THREE.BufferGeometry {
+    const pts = [
+      new THREE.Vector2(0.46, -0.15),
+      new THREE.Vector2(0.30, 2.2),
+      new THREE.Vector2(0.76, 4.2),
+      new THREE.Vector2(0.90, 7.6),
+      new THREE.Vector2(0.60, 10.8),
+      new THREE.Vector2(0.14, 13.0),
+      new THREE.Vector2(0.0, 13.3),
+    ];
+    const g = new THREE.LatheGeometry(pts, 6);
+    const ni = g.toNonIndexed();
+    g.dispose();
+    ni.computeVertexNormals();
+    return ni;
+  }
+
+  /** Ultra-lean 24-tri tapered trunk for distant (>115m) Lombardy Poplars, matching GLB bark COLOR_0 calibration. */
+  private buildPoplarFarBarkGeo(): THREE.BufferGeometry {
+    const g = new THREE.CylinderGeometry(0.10, 0.46, 11.4, 6, 2, true);
+    g.translate(0, 5.6, 0);
+    const ni = g.toNonIndexed();
+    g.dispose();
+    const count = ni.getAttribute('position').count;
+    const cols = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      cols[i * 3] = 0.42;
+      cols[i * 3 + 1] = 0.41;
+      cols[i * 3 + 2] = 0.38;
+    }
+    ni.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    return ni;
+  }
+
+  /**
+   * Decimates Lombardy Poplar 2x3 leaf cards (36 verts / 12 tris per card) into:
+   * - 'near': 4-tri curved cup per card (2,928 tris total, 3x fewer tris, preserves full 3D bow, spherical normals & COLOR_0!)
+   * - 'far': every 2nd card as a 2-tri quad expanded 1.16x around centroid (732 tris total, 12x fewer tris!)
+   */
+  private buildPoplarLeafLOD(src: THREE.BufferGeometry, mode: 'near' | 'far'): THREE.BufferGeometry {
+    const pos = src.getAttribute('position');
+    const norm = src.getAttribute('normal');
+    const uv = src.getAttribute('uv');
+    const col = src.getAttribute('color');
+    const cards = Math.floor(pos.count / 36);
+    if (
+      cards <= 0 ||
+      pos.count !== cards * 36 ||
+      !norm ||
+      !uv ||
+      uv.getX(0) > 0.05 || uv.getY(0) > 0.05 ||
+      uv.getX(8) < 0.95 || uv.getY(8) > 0.05 ||
+      uv.getX(25) > 0.05 || uv.getY(25) < 0.95 ||
+      uv.getX(34) < 0.95 || uv.getY(34) < 0.95
+    ) {
+      return src;
+    }
+
+    const step = mode === 'near' ? 1 : 2;
+    const outCards = Math.ceil(cards / step);
+    const vertsPerCard = mode === 'near' ? 12 : 6;
+    const totalVerts = outCards * vertsPerCard;
+
+    const outPos = new Float32Array(totalVerts * 3);
+    const outNorm = new Float32Array(totalVerts * 3);
+    const outUv = new Float32Array(totalVerts * 2);
+    const outCol = col ? new Float32Array(totalVerts * 3) : null;
+
+    let w = 0;
+    const writeIdx = (srcIdx: number, px: number, py: number, pz: number) => {
+      outPos[w * 3] = px;
+      outPos[w * 3 + 1] = py;
+      outPos[w * 3 + 2] = pz;
+      outNorm[w * 3] = norm.getX(srcIdx);
+      outNorm[w * 3 + 1] = norm.getY(srcIdx);
+      outNorm[w * 3 + 2] = norm.getZ(srcIdx);
+      outUv[w * 2] = uv.getX(srcIdx);
+      outUv[w * 2 + 1] = uv.getY(srcIdx);
+      if (outCol && col) {
+        outCol[w * 3] = col.getX(srcIdx);
+        outCol[w * 3 + 1] = col.getY(srcIdx);
+        outCol[w * 3 + 2] = col.getZ(srcIdx);
+      }
+      w++;
+    };
+    const writeMid = (
+      px: number, py: number, pz: number,
+      nx: number, ny: number, nz: number,
+      cr: number, cg: number, cb: number,
+    ) => {
+      outPos[w * 3] = px;
+      outPos[w * 3 + 1] = py;
+      outPos[w * 3 + 2] = pz;
+      outNorm[w * 3] = nx;
+      outNorm[w * 3 + 1] = ny;
+      outNorm[w * 3 + 2] = nz;
+      outUv[w * 2] = 0.5;
+      outUv[w * 2 + 1] = 0.5;
+      if (outCol) {
+        outCol[w * 3] = cr;
+        outCol[w * 3 + 1] = cg;
+        outCol[w * 3 + 2] = cb;
+      }
+      w++;
+    };
+
+    for (let c = 0; c < cards; c += step) {
+      const b = c * 36;
+      const i00 = b + 0;
+      const i10 = b + 8;
+      const i01 = b + 25;
+      const i11 = b + 34;
+
+      const x00 = pos.getX(i00), y00 = pos.getY(i00), z00 = pos.getZ(i00);
+      const x10 = pos.getX(i10), y10 = pos.getY(i10), z10 = pos.getZ(i10);
+      const x01 = pos.getX(i01), y01 = pos.getY(i01), z01 = pos.getZ(i01);
+      const x11 = pos.getX(i11), y11 = pos.getY(i11), z11 = pos.getZ(i11);
+
+      if (mode === 'near') {
+        const iML = b + 4;
+        const iMH = b + 16;
+        const mx = (pos.getX(iML) + pos.getX(iMH)) * 0.5;
+        const my = (pos.getY(iML) + pos.getY(iMH)) * 0.5;
+        const mz = (pos.getZ(iML) + pos.getZ(iMH)) * 0.5;
+        let nx = norm.getX(iML) + norm.getX(iMH);
+        let ny = norm.getY(iML) + norm.getY(iMH);
+        let nz = norm.getZ(iML) + norm.getZ(iMH);
+        const nl = Math.hypot(nx, ny, nz);
+        if (nl > 1e-5) { nx /= nl; ny /= nl; nz /= nl; } else { nx = 0; ny = 1; nz = 0; }
+        const cr = col ? (col.getX(iML) + col.getX(iMH)) * 0.5 : 1;
+        const cg = col ? (col.getY(iML) + col.getY(iMH)) * 0.5 : 1;
+        const cb = col ? (col.getZ(iML) + col.getZ(iMH)) * 0.5 : 1;
+
+        // 4 curved triangles matching exact original (+V x +U) winding
+        writeIdx(i00, x00, y00, z00); writeMid(mx, my, mz, nx, ny, nz, cr, cg, cb); writeIdx(i10, x10, y10, z10);
+        writeIdx(i10, x10, y10, z10); writeMid(mx, my, mz, nx, ny, nz, cr, cg, cb); writeIdx(i11, x11, y11, z11);
+        writeIdx(i11, x11, y11, z11); writeMid(mx, my, mz, nx, ny, nz, cr, cg, cb); writeIdx(i01, x01, y01, z01);
+        writeIdx(i01, x01, y01, z01); writeMid(mx, my, mz, nx, ny, nz, cr, cg, cb); writeIdx(i00, x00, y00, z00);
+      } else {
+        // Expand remaining cards 1.16x around centroid so far poplar crowns stay 100% lush & columnar
+        const cx = (x00 + x10 + x01 + x11) * 0.25;
+        const cy = (y00 + y10 + y01 + y11) * 0.25;
+        const cz = (z00 + z10 + z01 + z11) * 0.25;
+        const ex = 1.16;
+        const ax00 = cx + (x00 - cx) * ex, ay00 = cy + (y00 - cy) * ex, az00 = cz + (z00 - cz) * ex;
+        const ax10 = cx + (x10 - cx) * ex, ay10 = cy + (y10 - cy) * ex, az10 = cz + (z10 - cz) * ex;
+        const ax01 = cx + (x01 - cx) * ex, ay01 = cy + (y01 - cy) * ex, az01 = cz + (z01 - cz) * ex;
+        const ax11 = cx + (x11 - cx) * ex, ay11 = cy + (y11 - cy) * ex, az11 = cz + (z11 - cz) * ex;
+
+        writeIdx(i00, ax00, ay00, az00); writeIdx(i01, ax01, ay01, az01); writeIdx(i10, ax10, ay10, az10);
+        writeIdx(i01, ax01, ay01, az01); writeIdx(i11, ax11, ay11, az11); writeIdx(i10, ax10, ay10, az10);
+      }
+    }
+
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+    out.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+    out.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+    if (outCol) out.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
+    return out;
   }
 
   /** Fast Y-rotation + scale matrix composer into tmpMat4 (skips Euler->Quaternion->TRS overhead in rebuild!). */
@@ -467,26 +929,327 @@ export class EnvironmentProps {
     return this.tmpMat4;
   }
 
-  private applyExternalTransforms(originX: number, originZ: number): void {
-    if (this.barrelMesh) {
-      let c = 0;
-      for (const t of this.barrelTransforms) {
-        if (c >= this.barrelMesh.instanceMatrix.count) break;
-        this.barrelMesh.setMatrixAt(c++, this.setYMatrix(t.wx - originX, t.wy, t.wz - originZ, t.yaw, t.scale));
+  /**
+   * Partitions cached prop transforms into Near (shadow-casting / high-LOD) vs Far (non-shadow / low-LOD)
+   * buckets around the truck position. Runs only on cell rebuild, quality change, or >=14m truck movement (~2 Hz while driving, 0 Hz parked!).
+   */
+  private refreshDistanceBuckets(worldX: number, worldZ: number): void {
+    this.lastBucketX = worldX;
+    this.lastBucketZ = worldZ;
+    this.bucketsDirty = false;
+
+    const ox = this.builtOriginX;
+    const oz = this.builtOriginZ;
+    const showMicro = this.qualityLevel >= 1;
+    const shOn = this.shadowsEnabled;
+    const leafShadows = shOn && this.qualityLevel >= 1;
+
+    // Generous shadow-range margin (+34m covers 14m hysteresis + low sun angle reach outside the orthographic frustum!)
+    const shadowR = Math.min(84, this.shadowDistance) + 34;
+    const shadowR2 = shadowR * shadowR;
+    const structShadowR = shadowR + 24;
+    const structShadowR2 = structShadowR * structShadowR;
+    const poplarBarkNearR2 = 115 * 115;
+    const poplarLeafNearR2 = 145 * 145;
+    const fenceBoltR2 = 78 * 78;
+    const hayTwineR2 = 82 * 82;
+    const hayTuftR2 = 72 * 72;
+    const smallPropMaxR2 = 175 * 175;
+
+    const commit = (m: THREE.InstancedMesh, count: number, allowVisible = true) => {
+      m.count = count;
+      m.visible = allowVisible && count > 0;
+      if (count > 0) {
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
       }
-      this.barrelMesh.count = c;
-      this.barrelMesh.visible = c > 0;
-      this.barrelMesh.instanceMatrix.needsUpdate = true;
+    };
+
+    // 1. Dynamic shadow toggle on Farmsteads & Outposts (0 shadow draw calls when none are within shadow frustum!)
+    let hasNearFarm = false;
+    for (let i = 0; i < this.farmCenters.length; i++) {
+      const f = this.farmCenters[i]!;
+      const dx = f.wx - worldX, dz = f.wz - worldZ;
+      if (dx * dx + dz * dz <= structShadowR2) { hasNearFarm = true; break; }
     }
-    if (this.crateMesh) {
-      let c = 0;
-      for (const t of this.crateTransforms) {
-        if (c >= this.crateMesh.instanceMatrix.count) break;
-        this.crateMesh.setMatrixAt(c++, this.setYMatrix(t.wx - originX, t.wy, t.wz - originZ, t.yaw, t.scale));
+    for (let p = 0; p < this.farmParts.length; p++) {
+      this.farmParts[p]!.castShadow = shOn && hasNearFarm && this.farmPartShadowFlags[p]!;
+    }
+    this.farmRotors.castShadow = shOn && hasNearFarm;
+
+    let hasNearOutpost = false;
+    for (let i = 0; i < this.outpostCenters.length; i++) {
+      const o = this.outpostCenters[i]!;
+      const dx = o.wx - worldX, dz = o.wz - worldZ;
+      if (dx * dx + dz * dz <= structShadowR2) { hasNearOutpost = true; break; }
+    }
+    for (let p = 0; p < this.outpostParts.length; p++) {
+      this.outpostParts[p]!.castShadow = shOn && hasNearOutpost && this.outpostPartShadowFlags[p]!;
+    }
+
+    // 2. Sculpted Oaks (Near = crisp dappled shadows, Far = zero shadow-pass cost!)
+    this.oakWoodNear.castShadow = shOn;
+    this.oakFoliageNear.castShadow = leafShadows;
+    let nOakNear = 0, nOakFar = 0;
+    const maxOakNear = this.oakWoodNear.instanceMatrix.count;
+    const maxOakFar = this.oakWoodFar.instanceMatrix.count;
+    for (let i = 0; i < this.oakTransforms.length; i++) {
+      const t = this.oakTransforms[i]!;
+      const dx = t.wx - worldX, dz = t.wz - worldZ;
+      const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.sx, t.sy, t.sx);
+      this.tmpCol.setRGB(t.r, t.g, t.b);
+      if (dx * dx + dz * dz <= shadowR2 && nOakNear < maxOakNear) {
+        this.oakWoodNear.setMatrixAt(nOakNear, m);
+        this.oakFoliageNear.setMatrixAt(nOakNear, m);
+        this.oakFoliageNear.setColorAt(nOakNear, this.tmpCol);
+        nOakNear++;
+      } else if (nOakFar < maxOakFar) {
+        this.oakWoodFar.setMatrixAt(nOakFar, m);
+        this.oakFoliageFar.setMatrixAt(nOakFar, m);
+        this.oakFoliageFar.setColorAt(nOakFar, this.tmpCol);
+        nOakFar++;
       }
-      this.crateMesh.count = c;
-      this.crateMesh.visible = c > 0;
-      this.crateMesh.instanceMatrix.needsUpdate = true;
+    }
+    commit(this.oakWoodNear, nOakNear);
+    commit(this.oakFoliageNear, nOakNear);
+    commit(this.oakWoodFar, nOakFar);
+    commit(this.oakFoliageFar, nOakFar);
+
+    // 3. Sculpted Meadow Trees (Near = crisp dappled shadows, Far = zero shadow-pass cost!)
+    this.meadowWoodNear.castShadow = shOn;
+    this.meadowFoliageNear.castShadow = leafShadows;
+    let nMdNear = 0, nMdFar = 0;
+    const maxMdNear = this.meadowWoodNear.instanceMatrix.count;
+    const maxMdFar = this.meadowWoodFar.instanceMatrix.count;
+    for (let i = 0; i < this.meadowTransforms.length; i++) {
+      const t = this.meadowTransforms[i]!;
+      const dx = t.wx - worldX, dz = t.wz - worldZ;
+      const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.sx, t.sy, t.sx);
+      this.tmpCol.setRGB(t.r, t.g, t.b);
+      if (dx * dx + dz * dz <= shadowR2 && nMdNear < maxMdNear) {
+        this.meadowWoodNear.setMatrixAt(nMdNear, m);
+        this.meadowFoliageNear.setMatrixAt(nMdNear, m);
+        this.meadowFoliageNear.setColorAt(nMdNear, this.tmpCol);
+        nMdNear++;
+      } else if (nMdFar < maxMdFar) {
+        this.meadowWoodFar.setMatrixAt(nMdFar, m);
+        this.meadowFoliageFar.setMatrixAt(nMdFar, m);
+        this.meadowFoliageFar.setColorAt(nMdFar, this.tmpCol);
+        nMdFar++;
+      }
+    }
+    commit(this.meadowWoodNear, nMdNear);
+    commit(this.meadowFoliageNear, nMdNear);
+    commit(this.meadowWoodFar, nMdFar);
+    commit(this.meadowFoliageFar, nMdFar);
+
+    // 4. Lombardy Poplars (60-tri shadow proxy within shadowR + Near/Far bark & leaf LODs!)
+    let nPopSh = 0, nPopBarkNear = 0, nPopBarkFar = 0, nPopLeafNear = 0, nPopLeafFar = 0;
+    const maxPopSh = this.poplarShadowProxy.instanceMatrix.count;
+    const maxPopBN = this.poplarBarkNear?.instanceMatrix.count ?? 0;
+    const maxPopBF = this.poplarBarkFar?.instanceMatrix.count ?? 0;
+    const maxPopLN = this.poplarLeafNear?.instanceMatrix.count ?? 0;
+    const maxPopLF = this.poplarLeafFar?.instanceMatrix.count ?? 0;
+    for (let i = 0; i < this.poplarTransforms.length; i++) {
+      const t = this.poplarTransforms[i]!;
+      const dx = t.wx - worldX, dz = t.wz - worldZ;
+      const d2 = dx * dx + dz * dz;
+      const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.sx, t.sy, t.sz);
+      if (shOn && d2 <= shadowR2 && nPopSh < maxPopSh) {
+        this.poplarShadowProxy.setMatrixAt(nPopSh++, m);
+      }
+      if (this.poplarBarkNear && this.poplarBarkFar) {
+        if (d2 <= poplarBarkNearR2 && nPopBarkNear < maxPopBN) {
+          this.poplarBarkNear.setMatrixAt(nPopBarkNear++, m);
+        } else if (nPopBarkFar < maxPopBF) {
+          this.poplarBarkFar.setMatrixAt(nPopBarkFar++, m);
+        }
+      }
+      if (this.poplarLeafNear && this.poplarLeafFar) {
+        this.tmpCol.setRGB(t.r, t.g, t.b);
+        if (d2 <= poplarLeafNearR2 && nPopLeafNear < maxPopLN) {
+          this.poplarLeafNear.setMatrixAt(nPopLeafNear, m);
+          this.poplarLeafNear.setColorAt(nPopLeafNear, this.tmpCol);
+          nPopLeafNear++;
+        } else if (nPopLeafFar < maxPopLF) {
+          this.poplarLeafFar.setMatrixAt(nPopLeafFar, m);
+          this.poplarLeafFar.setColorAt(nPopLeafFar, this.tmpCol);
+          nPopLeafFar++;
+        }
+      }
+    }
+    commit(this.poplarShadowProxy, nPopSh, shOn);
+    if (this.poplarBarkNear) commit(this.poplarBarkNear, nPopBarkNear);
+    if (this.poplarBarkFar) commit(this.poplarBarkFar, nPopBarkFar);
+    if (this.poplarLeafNear) commit(this.poplarLeafNear, nPopLeafNear);
+    if (this.poplarLeafFar) commit(this.poplarLeafFar, nPopLeafFar);
+
+    // 5. Grain Elevators (5 structural materials split Near/Far for shadows + close/mid detail distance culling!)
+    if (this.elevatorEntries.length > 0) {
+      const eCount = this.elevatorTransforms.length;
+      for (let ei = 0; ei < this.elevatorEntries.length; ei++) {
+        const entry = this.elevatorEntries[ei]!;
+        let nNear = 0, nFar = 0;
+        const maxNear = entry.nearMesh ? entry.nearMesh.instanceMatrix.count : 0;
+        const maxFar = entry.farMesh.instanceMatrix.count;
+        if (entry.nearMesh) entry.nearMesh.castShadow = shOn;
+        for (let i = 0; i < eCount; i++) {
+          const t = this.elevatorTransforms[i]!;
+          const dx = t.wx - worldX, dz = t.wz - worldZ;
+          const d2 = dx * dx + dz * dz;
+          if (d2 > entry.maxDist2) continue;
+          const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.scale);
+          if (entry.nearMesh && d2 <= structShadowR2 && nNear < maxNear) {
+            entry.nearMesh.setMatrixAt(nNear++, m);
+          } else if (nFar < maxFar) {
+            entry.farMesh.setMatrixAt(nFar++, m);
+          }
+        }
+        if (entry.nearMesh) commit(entry.nearMesh, nNear);
+        commit(entry.farMesh, nFar);
+      }
+    }
+
+    // 6. Ranch Fences (Near shadow-casting wood + Far non-shadow wood + close-range carriage bolts!)
+    this.fenceWoodNear.castShadow = shOn;
+    let nFN = 0, nFF = 0, nFS = 0;
+    const maxFN = this.fenceWoodNear.instanceMatrix.count;
+    const maxFF = this.fenceWoodFar.instanceMatrix.count;
+    const maxFS = this.fenceSteel.instanceMatrix.count;
+    for (let i = 0; i < this.fenceTransforms.length; i++) {
+      const t = this.fenceTransforms[i]!;
+      const dx = t.wx - worldX, dz = t.wz - worldZ;
+      const d2 = dx * dx + dz * dz;
+      const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw);
+      if (d2 <= shadowR2 && nFN < maxFN) {
+        this.fenceWoodNear.setMatrixAt(nFN++, m);
+      } else if (nFF < maxFF) {
+        this.fenceWoodFar.setMatrixAt(nFF++, m);
+      }
+      if (showMicro && d2 <= fenceBoltR2 && nFS < maxFS) {
+        this.fenceSteel.setMatrixAt(nFS++, m);
+      }
+    }
+    commit(this.fenceWoodNear, nFN);
+    commit(this.fenceWoodFar, nFF);
+    commit(this.fenceSteel, nFS, showMicro);
+
+    // 7. Round & Rectangular Hay Bales (shadow-range split + close-range twine & straw tufts!)
+    this.roundHayCoreNear.castShadow = shOn;
+    let nRHN = 0, nRHF = 0, nRHTw = 0, nRHTu = 0;
+    const maxRHN = this.roundHayCoreNear.instanceMatrix.count;
+    const maxRHF = this.roundHayCoreFar.instanceMatrix.count;
+    const maxRHTw = this.roundHayTwine.instanceMatrix.count;
+    const maxRHTu = this.roundHayTufts.instanceMatrix.count;
+    for (let i = 0; i < this.roundHayTransforms.length; i++) {
+      const t = this.roundHayTransforms[i]!;
+      const dx = t.wx - worldX, dz = t.wz - worldZ;
+      const d2 = dx * dx + dz * dz;
+      const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.sc);
+      if (d2 <= shadowR2 && nRHN < maxRHN) {
+        this.roundHayCoreNear.setMatrixAt(nRHN++, m);
+      } else if (nRHF < maxRHF) {
+        this.roundHayCoreFar.setMatrixAt(nRHF++, m);
+      }
+      if (d2 <= hayTwineR2 && nRHTw < maxRHTw) {
+        this.roundHayTwine.setMatrixAt(nRHTw++, m);
+      }
+      if (showMicro && d2 <= hayTuftR2 && nRHTu < maxRHTu) {
+        this.roundHayTufts.setMatrixAt(nRHTu++, m);
+      }
+    }
+    commit(this.roundHayCoreNear, nRHN);
+    commit(this.roundHayCoreFar, nRHF);
+    commit(this.roundHayTwine, nRHTw);
+    commit(this.roundHayTufts, nRHTu, showMicro);
+
+    this.rectHayCoreNear.castShadow = shOn;
+    let nQHN = 0, nQHF = 0, nQHTw = 0, nQHTu = 0;
+    const maxQHN = this.rectHayCoreNear.instanceMatrix.count;
+    const maxQHF = this.rectHayCoreFar.instanceMatrix.count;
+    const maxQHTw = this.rectHayTwine.instanceMatrix.count;
+    const maxQHTu = this.rectHayTufts.instanceMatrix.count;
+    for (let i = 0; i < this.rectHayTransforms.length; i++) {
+      const t = this.rectHayTransforms[i]!;
+      const dx = t.wx - worldX, dz = t.wz - worldZ;
+      const d2 = dx * dx + dz * dz;
+      const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.sc);
+      if (d2 <= shadowR2 && nQHN < maxQHN) {
+        this.rectHayCoreNear.setMatrixAt(nQHN++, m);
+      } else if (nQHF < maxQHF) {
+        this.rectHayCoreFar.setMatrixAt(nQHF++, m);
+      }
+      if (d2 <= hayTwineR2 && nQHTw < maxQHTw) {
+        this.rectHayTwine.setMatrixAt(nQHTw++, m);
+      }
+      if (showMicro && d2 <= hayTuftR2 && nQHTu < maxQHTu) {
+        this.rectHayTufts.setMatrixAt(nQHTu++, m);
+      }
+    }
+    commit(this.rectHayCoreNear, nQHN);
+    commit(this.rectHayCoreFar, nQHF);
+    commit(this.rectHayTwine, nQHTw);
+    commit(this.rectHayTufts, nQHTu, showMicro);
+
+    // 8. Utility Poles (shadow-range split)
+    this.polesNear.castShadow = shOn;
+    let nPN = 0, nPF = 0;
+    const maxPN = this.polesNear.instanceMatrix.count;
+    const maxPF = this.polesFar.instanceMatrix.count;
+    for (let i = 0; i < this.poleTransforms.length; i++) {
+      const t = this.poleTransforms[i]!;
+      const dx = t.wx - worldX, dz = t.wz - worldZ;
+      const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw);
+      if (dx * dx + dz * dz <= shadowR2 && nPN < maxPN) {
+        this.polesNear.setMatrixAt(nPN++, m);
+      } else if (nPF < maxPF) {
+        this.polesFar.setMatrixAt(nPF++, m);
+      }
+    }
+    commit(this.polesNear, nPN);
+    commit(this.polesFar, nPF);
+
+    // 9. Poly Haven High-Poly 1m Barrels (2,682 tris) & Crates (6,576 tris):
+    // Shadow-casting only within shadowR, visually culled past 175m (Rapier3D colliders remain 100% active!)
+    if (this.barrelNear && this.barrelFar) {
+      this.barrelNear.castShadow = shOn;
+      let nBN = 0, nBF = 0;
+      const maxBN = this.barrelNear.instanceMatrix.count;
+      const maxBF = this.barrelFar.instanceMatrix.count;
+      for (let i = 0; i < this.barrelTransforms.length; i++) {
+        const t = this.barrelTransforms[i]!;
+        const dx = t.wx - worldX, dz = t.wz - worldZ;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > smallPropMaxR2) continue;
+        const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.scale);
+        if (d2 <= shadowR2 && nBN < maxBN) {
+          this.barrelNear.setMatrixAt(nBN++, m);
+        } else if (nBF < maxBF) {
+          this.barrelFar.setMatrixAt(nBF++, m);
+        }
+      }
+      commit(this.barrelNear, nBN);
+      commit(this.barrelFar, nBF);
+    }
+    if (this.crateNear && this.crateFar) {
+      this.crateNear.castShadow = shOn;
+      let nCN = 0, nCF = 0;
+      const maxCN = this.crateNear.instanceMatrix.count;
+      const maxCF = this.crateFar.instanceMatrix.count;
+      for (let i = 0; i < this.crateTransforms.length; i++) {
+        const t = this.crateTransforms[i]!;
+        const dx = t.wx - worldX, dz = t.wz - worldZ;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > smallPropMaxR2) continue;
+        const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.scale);
+        if (d2 <= shadowR2 && nCN < maxCN) {
+          this.crateNear.setMatrixAt(nCN++, m);
+        } else if (nCF < maxCF) {
+          this.crateFar.setMatrixAt(nCF++, m);
+        }
+      }
+      commit(this.crateNear, nCN);
+      commit(this.crateFar, nCF);
     }
   }
 
@@ -797,21 +1560,31 @@ export class EnvironmentProps {
     this.propRadius = nextRadius;
     this.propDensity = profile.propDensity;
     this.qualityLevel = profile.level;
-    // Scale micro-detail visibility cleanly per quality tier without touching gameplay/colliders or recompiling shadows
-    this.fenceSteel.visible = profile.level >= 1 && this.fenceSteel.count > 0;
-    this.roundHayTufts.visible = profile.level >= 1 && this.roundHayTufts.count > 0;
-    this.rectHayTufts.visible = profile.level >= 1 && this.rectHayTufts.count > 0;
-    // Keep oakWood + oakCore casting crisp canopy shadows across ALL tiers (avoids alpha-cutout shadow recompile & hitch!)
+    this.shadowDistance = profile.shadowDistance;
+    this.shadowsEnabled = profile.shadowsEnabled;
+    this.bucketsDirty = true;
     if (changedGrid) this.lastCellX = Infinity;
   }
 
   private rebuild(centerX: number, centerZ: number, originX: number, originZ: number): void {
-    let nFarm = 0, nOutpost = 0, nOak = 0, nMeadow = 0, nFence = 0, nFenceSteel = 0;
-    let nPole = 0, nRoundHay = 0, nRoundHayDetail = 0, nRectHay = 0, nRectHayDetail = 0, nRock = 0, nDiamondSign = 0, nRectSign = 0;
+    let nFarm = 0, nOutpost = 0, nRock = 0, nDiamondSign = 0, nRectSign = 0;
     let lineVert = 0;
     this.rotorOrigins.length = 0;
+    this.farmCenters.length = 0;
+    this.outpostCenters.length = 0;
+    this.oakTransforms.length = 0;
+    this.meadowTransforms.length = 0;
+    this.fenceTransforms.length = 0;
+    this.roundHayTransforms.length = 0;
+    this.rectHayTransforms.length = 0;
+    this.poleTransforms.length = 0;
     this.barrelTransforms.length = 0;
     this.crateTransforms.length = 0;
+    this.poplarTransforms.length = 0;
+    this.elevatorTransforms.length = 0;
+    this.footprints.length = 0;
+    this.structureCenters.length = 0;
+    this.buildingBounds.length = 0;
     this.colliders.length = 0;
     this.builtOriginX = originX;
     this.builtOriginZ = originZ;
@@ -819,13 +1592,186 @@ export class EnvironmentProps {
 
     const r = this.propRadius;
     const dens = this.propDensity;
-    // Micro-detail radius around cell center: 165m covers >=74m around the player anywhere inside the 128m cell
-    // while eliminating ~75-85% of sub-pixel 1cm bolts, 6mm twine & 4mm straw tufts at 165-450m!
-    const centerWX = (centerX + 0.5) * CELL_SIZE;
-    const centerWZ = (centerZ + 0.5) * CELL_SIZE;
-    const microDetailR2 = 165 * 165;
+    const maxPoplars = Math.min(96, Math.round(28 + dens * 62));
+    const maxOaks = this.oakWoodFar.instanceMatrix.count;
+    const maxMeadows = this.meadowWoodFar.instanceMatrix.count;
+    const maxFences = this.fenceWoodFar.instanceMatrix.count;
+    const maxRoundHay = this.roundHayCoreFar.instanceMatrix.count;
+    const maxRectHay = this.rectHayCoreFar.instanceMatrix.count;
+    const maxPoles = this.polesFar.instanceMatrix.count;
 
-    // 1. Roadside Utility Poles, Power Lines & Road Warning Signs (ALL TANGIBLE!)
+    // Spatial anti-overlap guard: keeps buildings, trees, fences, bales & poles naturally separated (zero clipping!)
+    const isClear = (wx: number, wz: number, pad: number): boolean => {
+      for (let i = 0; i < this.footprints.length; i++) {
+        const f = this.footprints[i]!;
+        const d = f.r + pad;
+        const dx = wx - f.wx;
+        const dz = wz - f.wz;
+        if (dx * dx + dz * dz < d * d) return false;
+      }
+      return true;
+    };
+    const isStructureClear = (wx: number, wz: number, minGap: number): boolean => {
+      const g2 = minGap * minGap;
+      for (let i = 0; i < this.structureCenters.length; i++) {
+        const s = this.structureCenters[i]!;
+        const dx = wx - s.wx;
+        const dz = wz - s.wz;
+        if (dx * dx + dz * dz < g2) return false;
+      }
+      return true;
+    };
+    const markFootprint = (wx: number, wz: number, rad: number) => {
+      this.footprints.push({ wx, wz, r: rad });
+    };
+    // Exact rotated OBB guard for EVERY building part (barns, silos, windmills, outposts, water towers, grain elevators & weighbridges!)
+    const markBuildingBox = (wx: number, wz: number, yaw: number, hx: number, hz: number) => {
+      this.buildingBounds.push({ wx, wz, cosY: Math.cos(yaw), sinY: Math.sin(yaw), hx, hz });
+    };
+    const isClearOfBuildings = (wx: number, wz: number, margin: number): boolean => {
+      for (let i = 0; i < this.buildingBounds.length; i++) {
+        const b = this.buildingBounds[i]!;
+        const dx = wx - b.wx;
+        const dz = wz - b.wz;
+        // Transform world delta into building local XZ frame (inverse of Ry(yaw))
+        const lx = dx * b.cosY - dz * b.sinY;
+        const lz = dx * b.sinY + dz * b.cosY;
+        if (Math.abs(lx) < b.hx + margin && Math.abs(lz) < b.hz + margin) return false;
+      }
+      return true;
+    };
+
+    const tryPlacePoplar = (
+      wx: number,
+      wz: number,
+      seedA: number,
+      seedB: number,
+      minRoad = 9.5,
+      pad = 2.6,
+    ): boolean => {
+      if (this.poplarTransforms.length >= maxPoplars) return false;
+      const s = this.roads.sample(wx, wz, this.tmpSample);
+      if (s.asphalt < minRoad || s.dirt < minRoad - 1.5) return false;
+      // HARD GUARANTEE: never inside or touching ANY structure OBB (3.8m trunk + crown clearance) or any pole/tree!
+      if (!isClearOfBuildings(wx, wz, 3.8)) return false;
+      if (!isClear(wx, wz, pad)) return false;
+
+      const sc = 0.78 + hash(this.seed, seedA, seedB, 901) * 0.42;
+      const sy = sc * (0.92 + hash(this.seed, seedA, seedB, 902) * 0.24);
+      const yaw = hash(this.seed, seedA, seedB, 903) * Math.PI * 2;
+      const hue = hash(this.seed, seedA, seedB, 904);
+      this.poplarTransforms.push({
+        wx,
+        wy: s.height - 0.14,
+        wz,
+        yaw,
+        sx: sc,
+        sy,
+        sz: sc,
+        r: 0.88 + hue * 0.20,
+        g: 0.92 + (1 - hue) * 0.14,
+        b: 0.82 + hue * 0.10,
+      });
+      markFootprint(wx, wz, 2.4 * sc);
+      this.colliders.push({
+        kind: 'cylinder',
+        wx,
+        wy: s.height + 2.8 * sy,
+        wz,
+        yaw: 0,
+        hx: Math.max(0.36, 0.44 * sc),
+        hy: 3.0 * sy,
+        hz: Math.max(0.36, 0.44 * sc),
+        label: 'poplar',
+      });
+      return true;
+    };
+
+    const tryPlaceOakOrMeadow = (
+      wx: number,
+      wz: number,
+      isOak: boolean,
+      seedA: number,
+      seedB: number,
+      minRoad = 10.0,
+      pad = 4.6,
+    ): boolean => {
+      const s = this.roads.sample(wx, wz, this.tmpSample);
+      if (s.asphalt < minRoad || s.dirt < minRoad - 1.5) return false;
+      // HARD GUARANTEE: never inside or overhanging ANY structure OBB (5.4m full broadleaf canopy clearance) or any pole/tree!
+      if (!isClearOfBuildings(wx, wz, 5.4)) return false;
+      if (!isClear(wx, wz, pad)) return false;
+
+      const sc = 0.78 + hash(this.seed, seedA, seedB, 260) * 0.52;
+      const sy = sc * (0.92 + hash(this.seed, seedA, seedB, 290) * 0.22);
+      const yaw = hash(this.seed, seedA, seedB, 280) * Math.PI * 2;
+      const hueShift = hash(this.seed, seedA, seedB, 295);
+      const cr = 0.86 + hueShift * 0.24;
+      const cg = 0.90 + (1 - hueShift) * 0.16;
+      const cb = 0.78;
+
+      if (isOak && this.oakTransforms.length < maxOaks) {
+        this.oakTransforms.push({ wx, wy: s.height - 0.18, wz, yaw, sx: sc, sy, r: cr, g: cg, b: cb });
+        markFootprint(wx, wz, 4.4 * sc);
+        this.colliders.push({
+          kind: 'cylinder',
+          wx,
+          wy: s.height + 2.3 * sy,
+          wz,
+          yaw: 0,
+          hx: Math.max(0.36, this.oakTrunkR * sc),
+          hy: 2.5 * sy,
+          hz: Math.max(0.36, this.oakTrunkR * sc),
+          label: 'oak',
+        });
+        return true;
+      } else if (!isOak && this.meadowTransforms.length < maxMeadows) {
+        this.meadowTransforms.push({ wx, wy: s.height - 0.18, wz, yaw, sx: sc, sy, r: cr, g: cg, b: cb });
+        markFootprint(wx, wz, 4.0 * sc);
+        this.colliders.push({
+          kind: 'cylinder',
+          wx,
+          wy: s.height + 2.2 * sy,
+          wz,
+          yaw: 0,
+          hx: Math.max(0.32, this.meadowTrunkR * sc),
+          hy: 2.4 * sy,
+          hz: Math.max(0.32, this.meadowTrunkR * sc),
+          label: 'meadow',
+        });
+        return true;
+      }
+      return false;
+    };
+
+    const tryPlaceFenceBay = (
+      px: number,
+      pz: number,
+      yaw: number,
+      minAsphalt = 7.2,
+      minDirt = 5.8,
+    ): boolean => {
+      if (this.fenceTransforms.length >= maxFences) return false;
+      const s = this.roads.sample(px, pz, this.tmpSample);
+      if (s.asphalt < minAsphalt || s.dirt < minDirt) return false;
+      if (!isClearOfBuildings(px, pz, 2.4)) return false;
+      if (!isClear(px, pz, 1.35)) return false;
+      this.fenceTransforms.push({ wx: px, wy: s.height - 0.05, wz: pz, yaw });
+      this.colliders.push({
+        kind: 'box',
+        wx: px,
+        wy: s.height + 0.66,
+        wz: pz,
+        yaw,
+        hx: this.fenceSpan * 0.5 + 0.04,
+        hy: 0.72,
+        hz: 0.16,
+        label: 'fence',
+      });
+      return true;
+    };
+
+    // 1. Roadside Utility Poles, Power Lines, Road Warning Signs, Highway Ranch Fences & Outposts (ALL TANGIBLE!)
     const poleSpacing = 76;
     const minWX = (centerX - r) * CELL_SIZE;
     const maxWX = (centerX + r + 1) * CELL_SIZE;
@@ -881,8 +1827,9 @@ export class EnvironmentProps {
           const yaw = axis === 0 ? Math.atan(slope) : Math.atan(slope) + Math.PI / 2;
           const sx = wx - originX;
           const sz = wz - originZ;
-          if (nPole < this.poles.instanceMatrix.count) {
-            this.poles.setMatrixAt(nPole++, this.setYMatrix(sx, smp.height - 0.15, sz, yaw));
+          if (this.poleTransforms.length < maxPoles) {
+            this.poleTransforms.push({ wx, wy: smp.height - 0.15, wz, yaw });
+            markFootprint(wx, wz, 3.6);
             this.colliders.push({
               kind: 'cylinder',
               wx,
@@ -917,7 +1864,6 @@ export class EnvironmentProps {
             const signWz = axis === 0 ? u : c0 + sideSign * 6.4 * invLen;
             const ss = this.roads.sample(signWx, signWz, this.tmpSample);
             if (ss.asphalt > 1.5 && ss.dirt > 1.5) {
-              // Orient +Z front graphic plate cleanly toward oncoming drivers on both N-S and E-W highways!
               const flipFront = axis === 0 ? sideSign < 0 : sideSign > 0;
               const faceYaw = flipFront ? yaw + Math.PI : yaw;
               const isRect = hash(this.seed, axis * 53 + i, k, 611) < 0.36;
@@ -928,6 +1874,7 @@ export class EnvironmentProps {
                 this.rectSignFaces.setMatrixAt(nRectSign, mat);
                 this.rectSignIdxAttr.setX(nRectSign, variant);
                 nRectSign++;
+                markFootprint(signWx, signWz, 2.2);
                 this.colliders.push({
                   kind: 'cylinder',
                   wx: signWx,
@@ -945,6 +1892,7 @@ export class EnvironmentProps {
                 this.diamondSignFaces.setMatrixAt(nDiamondSign, mat);
                 this.diamondSignIdxAttr.setX(nDiamondSign, variant);
                 nDiamondSign++;
+                markFootprint(signWx, signWz, 2.2);
                 this.colliders.push({
                   kind: 'cylinder',
                   wx: signWx,
@@ -960,18 +1908,16 @@ export class EnvironmentProps {
             }
           }
 
-          // Rare Roadside Steppe Emporium & Water Tower (ONLY along asphalt road edges, uncommon ~every 1.5-2.5km!)
-          if (k % 9 === 3 && nOutpost < (this.outpostParts[0]?.instanceMatrix.count ?? 0)) {
+          // Rare Roadside Steppe Emporium & Water Tower (along asphalt highway edges, well-spaced, with poplar backdrop & crates!)
+          if (k % 8 === 3 && nOutpost < (this.outpostParts[0]?.instanceMatrix.count ?? 0)) {
             const rndO = hash(this.seed, axis * 31 + i, k, 717);
-            if (rndO < 0.34) {
+            if (rndO < 0.42) {
               const side = hash(this.seed, axis * 19 + i, k, 718) > 0.5 ? 1 : -1;
-              const offRoad = side * 17.5;
+              const offRoad = side * 18.2;
               const oWx = axis === 0 ? c0 + offRoad * invLen : u;
               const oWz = axis === 0 ? u : c0 + offRoad * invLen;
               const os = this.roads.sample(oWx, oWz, this.tmpSample);
-              // Strictly clear of highway pavement & intersecting dirt roads
-              if (os.asphalt > 10.5 && os.dirt > 13.0) {
-                // Orient local +Z (front veranda & "OUTPOST 04" sign) cleanly facing the highway!
+              if (os.asphalt > 11.5 && os.dirt > 13.5 && isStructureClear(oWx, oWz, 145) && isClear(oWx, oWz, 16)) {
                 const roadDirX = axis === 0 ? -side * invLen : 0;
                 const roadDirZ = axis === 0 ? 0 : -side * invLen;
                 const oYaw = Math.atan2(roadDirX, roadDirZ);
@@ -983,33 +1929,223 @@ export class EnvironmentProps {
                   this.outpostParts[p]!.setMatrixAt(nOutpost, mat);
                 }
                 nOutpost++;
+                this.outpostCenters.push({ wx: oWx, wz: oWz });
+                this.structureCenters.push({ wx: oWx, wz: oWz });
 
                 for (let ci = 0; ci < this.outpostColliderTemplates.length; ci++) {
                   const c = this.outpostColliderTemplates[ci]!;
+                  const cwx = oWx + (c.lx * cs + c.lz * sn);
+                  const cwz = oWz + (-c.lx * sn + c.lz * cs);
+                  const cyaw = oYaw + c.ry;
+                  markBuildingBox(cwx, cwz, cyaw, c.hx, c.hz);
                   this.colliders.push({
                     kind: c.kind,
-                    wx: oWx + (c.lx * cs + c.lz * sn),
+                    wx: cwx,
                     wy: groundY + c.ly,
-                    wz: oWz + (-c.lx * sn + c.lz * cs),
-                    yaw: oYaw + c.ry,
+                    wz: cwz,
+                    yaw: cyaw,
                     hx: c.hx,
                     hy: c.hy,
                     hz: c.hz,
                     label: ci === 0 ? 'outpost_main' : ci === 3 ? 'outpost_tower' : 'outpost_part',
                   });
                 }
+                // Keep front veranda & road entry apron clear of trees/fences
+                markBuildingBox(oWx + 4.5 * sn, oWz + 4.5 * cs, oYaw, 9.0, 5.0);
+
+                // Flanking Lombardy Poplars behind the wooden water tower (OBB + pole/tree verified!)
+                for (let pt = 0; pt < 3; pt++) {
+                  const lx = -9.5 + pt * 6.2;
+                  const lz = -13.5 - (pt % 2) * 1.4;
+                  const twx = oWx + (lx * cs + lz * sn);
+                  const twz = oWz + (-lx * sn + lz * cs);
+                  tryPlacePoplar(twx, twz, axis * 91 + i * 7 + pt, k, 11.0, 2.2);
+                }
+                markFootprint(oWx, oWz, 18.5);
+                for (let p = 0; p < 2; p++) {
+                  const lx = 7.4 + p * 1.05, lz = 2.8 - p * 0.7;
+                  const bx = oWx + (lx * cs + lz * sn);
+                  const bz = oWz + (-lx * sn + lz * cs);
+                  const bs = this.roads.sample(bx, bz, this.tmpSample);
+                  const bsc = 0.96 + p * 0.08;
+                  this.barrelTransforms.push({ wx: bx, wy: bs.height, wz: bz, yaw: oYaw + p * 1.4, scale: bsc });
+                  this.colliders.push({
+                    kind: 'cylinder',
+                    wx: bx,
+                    wy: bs.height + 0.52 * bsc,
+                    wz: bz,
+                    yaw: 0,
+                    hx: 0.36 * bsc,
+                    hy: 0.54 * bsc,
+                    hz: 0.36 * bsc,
+                    label: 'barrel',
+                  });
+                }
+                for (let p = 0; p < 2; p++) {
+                  const lx = -7.2 - p * 1.25, lz = 3.2 + p * 0.4;
+                  const kx = oWx + (lx * cs + lz * sn);
+                  const kz = oWz + (-lx * sn + lz * cs);
+                  const ks = this.roads.sample(kx, kz, this.tmpSample);
+                  const ksc = 0.94 + p * 0.1;
+                  const kyaw = oYaw + p * 0.55;
+                  this.crateTransforms.push({ wx: kx, wy: ks.height, wz: kz, yaw: kyaw, scale: ksc });
+                  this.colliders.push({
+                    kind: 'box',
+                    wx: kx,
+                    wy: ks.height + 0.52 * ksc,
+                    wz: kz,
+                    yaw: kyaw,
+                    hx: 0.54 * ksc,
+                    hy: 0.54 * ksc,
+                    hz: 0.54 * ksc,
+                    label: 'crate',
+                  });
+                }
               }
+            }
+          }
+
+          // Iconic Roadside Great Plains Grain Elevator (modelli/grain_elevator_3d.glb — open drive-through weighbridge + solid tower/bins/office!)
+          if (k % 5 === 2 && this.elevatorTransforms.length < 12) {
+            const rndE = hash(this.seed, axis * 37 + i, k, 731);
+            if (rndE < 0.48) {
+              const side = hash(this.seed, axis * 23 + i, k, 732) > 0.5 ? 1 : -1;
+              const offRoad = side * 19.5;
+              const eWx = axis === 0 ? c0 + offRoad * invLen : u;
+              const eWz = axis === 0 ? u : c0 + offRoad * invLen;
+              const es = this.roads.sample(eWx, eWz, this.tmpSample);
+              if (es.asphalt > 12.0 && es.dirt > 14.0 && isStructureClear(eWx, eWz, 155) && isClear(eWx, eWz, 18)) {
+                // Orient +Z (Main Elevator Sign, Weigh Scale Sign & Burlap Sacks) cleanly facing the highway!
+                const roadDirX = axis === 0 ? -side * invLen : 0;
+                const roadDirZ = axis === 0 ? 0 : -side * invLen;
+                const eYaw = Math.atan2(roadDirX, roadDirZ);
+                const groundY = es.height - 0.14;
+                const cs = Math.cos(eYaw), sn = Math.sin(eYaw);
+                const sc = 1.0;
+
+                this.elevatorTransforms.push({ wx: eWx, wy: groundY, wz: eWz, yaw: eYaw, scale: sc });
+                this.structureCenters.push({ wx: eWx, wz: eWz });
+
+                // Compound TANGIBLE Rapier3D colliders (leaving the x:+2.0..+4.75 weighbridge lane drivable!)
+                const elevBoxes: [number, number, number, number, number, number, string][] = [
+                  [-1.15, 6.5, 0.0, 2.62, 6.5, 2.48, 'elevator_tower'],
+                  [-5.88, 6.0, 0.05, 2.12, 6.0, 2.45, 'elevator_bins'],
+                  [6.08, 2.3, 0.0, 1.25, 2.3, 3.2, 'elevator_office'],
+                  [0.0, 0.55, 3.22, 0.65, 0.55, 0.62, 'elevator_sacks'],
+                ];
+                for (let ci = 0; ci < elevBoxes.length; ci++) {
+                  const [lx, ly, lz, hx, hy, hz, lbl] = elevBoxes[ci]!;
+                  const cwx = eWx + (lx * cs + lz * sn) * sc;
+                  const cwz = eWz + (-lx * sn + lz * cs) * sc;
+                  markBuildingBox(cwx, cwz, eYaw, hx * sc, hz * sc);
+                  this.colliders.push({
+                    kind: 'box',
+                    wx: cwx,
+                    wy: groundY + ly * sc,
+                    wz: cwz,
+                    yaw: eYaw,
+                    hx: hx * sc,
+                    hy: hy * sc,
+                    hz: hz * sc,
+                    label: lbl,
+                  });
+                }
+                // Keep the open drive-through weighbridge lane & front approach apron strictly clear of trees/fences!
+                markBuildingBox(eWx + (3.35 * cs) * sc, eWz + (-3.35 * sn) * sc, eYaw, 2.2 * sc, 5.5 * sc);
+
+                // 3 Lombardy Poplars behind the hopper bins (OBB + pole/tree verified!)
+                for (let pt = 0; pt < 3; pt++) {
+                  const lx = -8.5 + pt * 5.8;
+                  const lz = -9.6 - (pt % 2) * 1.4;
+                  tryPlacePoplar(eWx + (lx * cs + lz * sn), eWz + (-lx * sn + lz * cs), axis * 83 + i * 11 + pt, k, 11.5, 2.2);
+                }
+                markFootprint(eWx, eWz, 19.5);
+                for (let p = 0; p < 2; p++) {
+                  const lx = 8.4 + p * 0.95, lz = 1.6 - p * 0.7;
+                  const bx = eWx + (lx * cs + lz * sn);
+                  const bz = eWz + (-lx * sn + lz * cs);
+                  const bs = this.roads.sample(bx, bz, this.tmpSample);
+                  const bsc = 0.96 + p * 0.08;
+                  this.barrelTransforms.push({ wx: bx, wy: bs.height, wz: bz, yaw: eYaw + p * 1.3, scale: bsc });
+                  this.colliders.push({
+                    kind: 'cylinder',
+                    wx: bx,
+                    wy: bs.height + 0.52 * bsc,
+                    wz: bz,
+                    yaw: 0,
+                    hx: 0.36 * bsc,
+                    hy: 0.54 * bsc,
+                    hz: 0.36 * bsc,
+                    label: 'barrel',
+                  });
+                }
+                for (let p = 0; p < 2; p++) {
+                  const lx = 8.6 + p * 1.2, lz = -1.6 - p * 0.4;
+                  const kx = eWx + (lx * cs + lz * sn);
+                  const kz = eWz + (-lx * sn + lz * cs);
+                  const ks = this.roads.sample(kx, kz, this.tmpSample);
+                  const ksc = 0.95 + p * 0.08;
+                  const kyaw = eYaw + p * 0.4;
+                  this.crateTransforms.push({ wx: kx, wy: ks.height, wz: kz, yaw: kyaw, scale: ksc });
+                  this.colliders.push({
+                    kind: 'box',
+                    wx: kx,
+                    wy: ks.height + 0.52 * ksc,
+                    wz: kz,
+                    yaw: kyaw,
+                    hx: 0.54 * ksc,
+                    hy: 0.54 * ksc,
+                    hz: 0.54 * ksc,
+                    label: 'crate',
+                  });
+                }
+              }
+            }
+          }
+
+          // Neat Highway-Aligned Ranch Fence Runs (parallel to highway verge, cleanly clear of intersections & outposts!)
+          if (hash(this.seed, axis * 41 + i, k, 741) < 0.34 * dens) {
+            const side = hash(this.seed, axis * 43 + i, k, 742) > 0.5 ? -1 : 1;
+            const fenceOff = side * (side > 0 ? 12.6 : 10.8);
+            const bays = 7 + Math.floor(hash(this.seed, axis * 47 + i, k, 743) * 6);
+            const startU = u + 10;
+            for (let b = 0; b < bays; b++) {
+              const bu = startU + b * this.fenceSpan;
+              const bc = this.roads.line(axis, i, bu);
+              const bSlope = this.roads.line(axis, i, bu + 1) - bc;
+              const bInv = 1 / Math.hypot(1, bSlope);
+              const fx = axis === 0 ? bc + fenceOff * bInv : bu;
+              const fz = axis === 0 ? bu : bc + fenceOff * bInv;
+              const fYaw = axis === 0 ? Math.atan(bSlope) + Math.PI / 2 : Math.atan(bSlope);
+              tryPlaceFenceBay(fx, fz, fYaw, 9.2, 7.5);
             }
           }
         }
       }
     }
 
+    // Helper: orient farmsteads cleanly toward the nearest road instead of spinning randomly!
+    const roadFacingYaw = (wx: number, wz: number, jitter: number): number => {
+      const sXp = this.roads.sample(wx + 24, wz, this.tmpSample);
+      const dXp = Math.min(sXp.asphalt, sXp.dirt);
+      const sXm = this.roads.sample(wx - 24, wz, this.tmpSample);
+      const dXm = Math.min(sXm.asphalt, sXm.dirt);
+      const sZp = this.roads.sample(wx, wz + 24, this.tmpSample);
+      const dZp = Math.min(sZp.asphalt, sZp.dirt);
+      const sZm = this.roads.sample(wx, wz - 24, this.tmpSample);
+      const dZm = Math.min(sZm.asphalt, sZm.dirt);
+      const gx = dXm - dXp;
+      const gz = dZm - dZp;
+      if (gx * gx + gz * gz < 4) return jitter * Math.PI * 2;
+      return Math.atan2(gx, gz) + (jitter - 0.5) * 0.35;
+    };
+
     // Helper: transform farmstead local (lx, ly, lz) -> world (wx, wy, wz) matching Object3D.rotation.y = yaw
-    const placeFarmstead = (hx: number, hz: number, yaw: number, sc: number, phase: number) => {
+    const placeFarmstead = (hx: number, hz: number, yaw: number, sc: number, phase: number, cx: number, cz: number) => {
       if (nFarm >= this.farmRotors.instanceMatrix.count) return;
       const s = this.roads.sample(hx, hz, this.tmpSample);
-      if (s.asphalt < 21 || s.dirt < 17) return;
+      if (s.asphalt < 24 || s.dirt < 18) return;
+      if (!isStructureClear(hx, hz, 140) || !isClear(hx, hz, 20)) return;
       const groundY = s.height - 0.28;
       const cs = Math.cos(yaw), sn = Math.sin(yaw);
 
@@ -1018,6 +2154,8 @@ export class EnvironmentProps {
         this.farmParts[p]!.setMatrixAt(nFarm, farmMat);
       }
       nFarm++;
+      this.farmCenters.push({ wx: hx, wz: hz });
+      this.structureCenters.push({ wx: hx, wz: hz });
 
       // Spinning 18-blade Windmill Rotor position (precompute local coords & yaw sin/cos for O(1) per-frame update!)
       const rwx = hx + (this.farmRotorOffset.x * cs + this.farmRotorOffset.z * sn) * sc;
@@ -1037,18 +2175,49 @@ export class EnvironmentProps {
       // Compound TANGIBLE Rapier3D colliders for Barn, Lean-To Shed, Connector, Silo, Windmill & Water Trough!
       for (let ci = 0; ci < this.farmColliderTemplates.length; ci++) {
         const c = this.farmColliderTemplates[ci]!;
+        const cwx = hx + (c.lx * cs + c.lz * sn) * sc;
+        const cwz = hz + (-c.lx * sn + c.lz * cs) * sc;
+        const cyaw = yaw + c.ry;
+        markBuildingBox(cwx, cwz, cyaw, c.hx * sc, c.hz * sc);
         this.colliders.push({
           kind: c.kind,
-          wx: hx + (c.lx * cs + c.lz * sn) * sc,
+          wx: cwx,
           wy: groundY + c.ly * sc,
-          wz: hz + (-c.lx * sn + c.lz * cs) * sc,
-          yaw: yaw + c.ry,
+          wz: cwz,
+          yaw: cyaw,
           hx: c.hx * sc,
           hy: c.hy * sc,
           hz: c.hz * sc,
           label: ci === 0 ? 'farm_barn' : ci === 3 ? 'farm_silo' : 'farm_part',
         });
       }
+
+      // Authentic Great Plains Windbreak Row of Lombardy Poplars (OBB + pole/tree verified!)
+      const wbCount = 3 + Math.floor(hash(this.seed, cx, cz, 115) * 3); // 3..5 tall poplars
+      const wbStep = 5.8;
+      const wbStart = -((wbCount - 1) * wbStep) * 0.5;
+      for (let pt = 0; pt < wbCount; pt++) {
+        const lx = wbStart + pt * wbStep + (hash(this.seed, cx, cz, 120 + pt) - 0.5) * 1.1;
+        const lz = -16.8 * sc + (hash(this.seed, cx, cz, 130 + pt) - 0.5) * 1.4;
+        const twx = hx + (lx * cs + lz * sn);
+        const twz = hz + (-lx * sn + lz * cs);
+        tryPlacePoplar(twx, twz, cx * 19 + pt, cz * 23 + pt, 10.5, 2.2);
+      }
+
+      // Shade Oak near the farmyard side (strictly OBB + pole/tree verified!)
+      const oakLx = 18.5 * sc, oakLz = 8.0 * sc;
+      tryPlaceOakOrMeadow(hx + (oakLx * cs + oakLz * sn), hz + (-oakLx * sn + oakLz * cs), true, cx * 31, cz * 17, 11.0, 3.8);
+
+      // Neat Farmyard Ranch Fence framing one side of the courtyard (OBB-verified!)
+      const fSide = hash(this.seed, cx, cz, 141) > 0.5 ? 1 : -1;
+      for (let k = 0; k < 5; k++) {
+        const lx = fSide * 14.5 * sc;
+        const lz = (-4.5 + k * this.fenceSpan) * sc;
+        const fx = hx + (lx * cs + lz * sn);
+        const fz = hz + (-lx * sn + lz * cs);
+        tryPlaceFenceBay(fx, fz, yaw + Math.PI / 2, 10.0, 8.0);
+      }
+      markFootprint(hx, hz, 21.5 * sc);
 
       // Farmyard Rectangular Hay Bale stack + Poly Haven CC0 Barrels & Wooden Crates (ALL TANGIBLE!)
       const farmRectOffsets: [number, number, number][] = [
@@ -1057,7 +2226,7 @@ export class EnvironmentProps {
         [-6.5, 7.3, 0.45],
       ];
       for (let b = 0; b < farmRectOffsets.length; b++) {
-        if (nRectHay >= this.rectHayCore.instanceMatrix.count) break;
+        if (this.rectHayTransforms.length >= maxRectHay) break;
         const [lx, lz, lry] = farmRectOffsets[b]!;
         const bwx = hx + (lx * cs + lz * sn) * sc;
         const bwz = hz + (-lx * sn + lz * cs) * sc;
@@ -1065,15 +2234,7 @@ export class EnvironmentProps {
         if (bs.asphalt < 8 || bs.dirt < 6) continue;
         const byaw = yaw + lry;
         const bsc = 1.05;
-        const bMat = this.setYMatrix(bwx - originX, bs.height - 0.02, bwz - originZ, byaw, bsc);
-        this.rectHayCore.setMatrixAt(nRectHay, bMat);
-        nRectHay++;
-        const dxB = bwx - centerWX, dzB = bwz - centerWZ;
-        if (dxB * dxB + dzB * dzB <= microDetailR2 && nRectHayDetail < this.rectHayTwine.instanceMatrix.count) {
-          this.rectHayTwine.setMatrixAt(nRectHayDetail, bMat);
-          this.rectHayTufts.setMatrixAt(nRectHayDetail, bMat);
-          nRectHayDetail++;
-        }
+        this.rectHayTransforms.push({ wx: bwx, wy: bs.height - 0.02, wz: bwz, yaw: byaw, sc: bsc });
         this.colliders.push({
           kind: 'box',
           wx: bwx,
@@ -1128,211 +2289,188 @@ export class EnvironmentProps {
       }
     };
 
-    // 2. Deterministic Per-Cell Rural Landmarks, Sculpted Oaks, Ranch Fences, Round & Rect Hay Bales & Boulders
+    // 2A. Pass 1 — Place ALL Farmsteads first so trees, fences, bales & rocks cleanly respect farmyard footprints!
     for (let cz = centerZ - r; cz <= centerZ + r; cz++) {
       for (let cx = centerX - r; cx <= centerX + r; cx++) {
         const baseX = cx * CELL_SIZE;
         const baseZ = cz * CELL_SIZE;
         const cellRnd = hash(this.seed, cx, cz, 101);
-
-        // Complete American Farmstead (MODELLO_FATTORIA.html)
-        if (cellRnd > 0.81 && nFarm < this.farmRotors.instanceMatrix.count) {
-          const hx = baseX + 26 + hash(this.seed, cx, cz, 102) * 76;
-          const hz = baseZ + 26 + hash(this.seed, cx, cz, 103) * 76;
-          const yaw = hash(this.seed, cx, cz, 104) * Math.PI * 2;
-          const sc = 0.95 + hash(this.seed, cx, cz, 105) * 0.14;
+        if (cellRnd > 0.78 && nFarm < this.farmRotors.instanceMatrix.count) {
+          const hx = baseX + 28 + hash(this.seed, cx, cz, 102) * 72;
+          const hz = baseZ + 28 + hash(this.seed, cx, cz, 103) * 72;
+          const yaw = roadFacingYaw(hx, hz, hash(this.seed, cx, cz, 104));
+          const sc = 0.94 + hash(this.seed, cx, cz, 105) * 0.14;
           const phase = hash(this.seed, cx, cz, 106) * 6.28;
-          placeFarmstead(hx, hz, yaw, sc, phase);
+          placeFarmstead(hx, hz, yaw, sc, phase, cx, cz);
+        }
+      }
+    }
+
+    // 2B. Pass 2 — Natural Lombardy Poplar Windbreaks, Oak Groves, Field Fences, Grouped Hay Bales & Boulder Clusters
+    for (let cz = centerZ - r; cz <= centerZ + r; cz++) {
+      for (let cx = centerX - r; cx <= centerX + r; cx++) {
+        const baseX = cx * CELL_SIZE;
+        const baseZ = cz * CELL_SIZE;
+
+        // Lombardy Poplar Windbreak Rows (pioppo_cipressino_3d.glb) along field borders & road edges
+        if (hash(this.seed, cx, cz, 205) < 0.36 * dens && this.poplarTransforms.length < maxPoplars) {
+          const wx0 = baseX + 22 + hash(this.seed, cx, cz, 206) * (CELL_SIZE - 44);
+          const wz0 = baseZ + 22 + hash(this.seed, cx, cz, 207) * (CELL_SIZE - 44);
+          const s0 = this.roads.sample(wx0, wz0, this.tmpSample);
+          const near = Math.min(s0.asphalt, s0.dirt);
+          if (near >= 11.5 && near <= 48) {
+            const alongX = hash(this.seed, cx, cz, 208) > 0.5;
+            const rowCount = 3 + Math.floor(hash(this.seed, cx, cz, 209) * 3); // 3..5 tall poplars in a windbreak
+            const step = 5.4 + hash(this.seed, cx, cz, 210) * 1.6;
+            for (let p = 0; p < rowCount; p++) {
+              const jitterN = (hash(this.seed, cx, cz, 211 + p) - 0.5) * 1.3;
+              const px = alongX ? wx0 + p * step : wx0 + jitterN;
+              const pz = alongX ? wz0 + jitterN : wz0 + p * step;
+              tryPlacePoplar(px, pz, cx * 29 + p, cz * 31 + p, 10.5, 2.8);
+            }
+          }
         }
 
-        // Sculpted Deciduous Oak & Meadow Trees (MODELLO_QUERCIA.html — TANGIBLE trunks!)
-        const treeSlots = Math.round(4 * dens);
-        for (let t = 0; t < treeSlots; t++) {
-          const rndT = hash(this.seed, cx, cz, 200 + t);
-          if (rndT > 0.58) continue;
-          const tx = baseX + hash(this.seed, cx, cz, 220 + t) * CELL_SIZE;
-          const tz = baseZ + hash(this.seed, cx, cz, 240 + t) * CELL_SIZE;
+        // Natural Oak & Meadow Groves (clusters of 2-3 varied broadleaf trees + occasional lone landmark oaks)
+        const groveSlots = Math.round(3 * dens);
+        for (let t = 0; t < groveSlots; t++) {
+          const rndT = hash(this.seed, cx, cz, 220 + t);
+          if (rndT > 0.54) continue;
+          const tx = baseX + 12 + hash(this.seed, cx, cz, 230 + t) * (CELL_SIZE - 24);
+          const tz = baseZ + 12 + hash(this.seed, cx, cz, 240 + t) * (CELL_SIZE - 24);
           const s = this.roads.sample(tx, tz, this.tmpSample);
           const nearBorder = Math.min(s.asphalt, s.dirt);
-          if (nearBorder < 9.5 || (nearBorder > 42 && rndT > 0.24)) continue;
+          if (nearBorder < 10.5 || (nearBorder > 48 && rndT > 0.22)) continue;
 
-          const isOak = hash(this.seed, cx, cz, 250 + t) > 0.45;
-          const sc = 0.78 + hash(this.seed, cx, cz, 260 + t) * 0.56;
-          const sy = sc * (0.92 + hash(this.seed, cx, cz, 290 + t) * 0.22);
-          const yaw = hash(this.seed, cx, cz, 280 + t) * Math.PI * 2;
-
-          const treeMat = this.setYMatrix(tx - originX, s.height - 0.18, tz - originZ, yaw, sc, sy, sc);
-
-          const hueShift = hash(this.seed, cx, cz, 295 + t);
-          this.tmpCol.setRGB(0.86 + hueShift * 0.24, 0.90 + (1 - hueShift) * 0.16, 0.78);
-
-          if (isOak && nOak < this.oakWood.instanceMatrix.count) {
-            this.oakWood.setMatrixAt(nOak, treeMat);
-            this.oakCore.setMatrixAt(nOak, treeMat);
-            this.oakFoliage.setMatrixAt(nOak, treeMat);
-            this.oakFoliage.setColorAt(nOak, this.tmpCol);
-            nOak++;
-            this.colliders.push({
-              kind: 'cylinder',
-              wx: tx,
-              wy: s.height + 2.3 * sy,
-              wz: tz,
-              yaw: 0,
-              hx: Math.max(0.36, this.oakTrunkR * sc),
-              hy: 2.5 * sy,
-              hz: Math.max(0.36, this.oakTrunkR * sc),
-              label: 'oak',
-            });
-          } else if (!isOak && nMeadow < this.meadowWood.instanceMatrix.count) {
-            this.meadowWood.setMatrixAt(nMeadow, treeMat);
-            this.meadowCore.setMatrixAt(nMeadow, treeMat);
-            this.meadowFoliage.setMatrixAt(nMeadow, treeMat);
-            this.meadowFoliage.setColorAt(nMeadow, this.tmpCol);
-            nMeadow++;
-            this.colliders.push({
-              kind: 'cylinder',
-              wx: tx,
-              wy: s.height + 2.2 * sy,
-              wz: tz,
-              yaw: 0,
-              hx: Math.max(0.32, this.meadowTrunkR * sc),
-              hy: 2.4 * sy,
-              hz: Math.max(0.32, this.meadowTrunkR * sc),
-              label: 'meadow',
-            });
+          const isOak = hash(this.seed, cx, cz, 250 + t) > 0.44;
+          const placedMain = tryPlaceOakOrMeadow(tx, tz, isOak, cx * 17 + t, cz * 13 + t, 10.5, 4.8);
+          if (placedMain && hash(this.seed, cx, cz, 255 + t) < 0.52) {
+            // Companion tree 7..11.5m away to form a natural small copse/grove
+            const cAng = hash(this.seed, cx, cz, 265 + t) * Math.PI * 2;
+            const cDist = 7.2 + hash(this.seed, cx, cz, 275 + t) * 4.2;
+            const compOak = hash(this.seed, cx, cz, 285 + t) > 0.5;
+            tryPlaceOakOrMeadow(
+              tx + Math.cos(cAng) * cDist,
+              tz + Math.sin(cAng) * cDist,
+              compOak,
+              cx * 41 + t,
+              cz * 37 + t,
+              10.0,
+              4.4,
+            );
           }
         }
 
-        // Sculpted Wooden Ranch Fence Runs (MODELLO_STACCIONATA.html — 2.50m bays, ALL TANGIBLE!)
-        if (hash(this.seed, cx, cz, 300) < 0.56 * dens) {
-          const fx = baseX + hash(this.seed, cx, cz, 301) * (CELL_SIZE - 36);
-          const fz = baseZ + hash(this.seed, cx, cz, 302) * (CELL_SIZE - 36);
+        // Field-Border Ranch Fences (aligned cleanly along field perimeters, never overlapping barns/trees!)
+        if (hash(this.seed, cx, cz, 300) < 0.34 * dens) {
+          const fx = baseX + 16 + hash(this.seed, cx, cz, 301) * (CELL_SIZE - 44);
+          const fz = baseZ + 16 + hash(this.seed, cx, cz, 302) * (CELL_SIZE - 44);
           const alongX = hash(this.seed, cx, cz, 303) > 0.5;
-          const bayCount = 6 + Math.floor(hash(this.seed, cx, cz, 304) * 7); // 15m..30m ranch fence lines
+          const bayCount = 5 + Math.floor(hash(this.seed, cx, cz, 304) * 6);
           const yaw = alongX ? 0 : Math.PI / 2;
-
-          const fMat = this.setYMatrix(0, 0, 0, yaw);
-          const fElems = fMat.elements;
           for (let k = 0; k < bayCount; k++) {
-            if (nFence >= this.fenceWood.instanceMatrix.count) break;
             const px = alongX ? fx + k * this.fenceSpan : fx;
             const pz = alongX ? fz : fz + k * this.fenceSpan;
-            const s = this.roads.sample(px, pz, this.tmpSample);
-            if (s.asphalt < 6.5 || s.dirt < 5.2) continue;
-
-            fElems[12] = px - originX;
-            fElems[13] = s.height - 0.05;
-            fElems[14] = pz - originZ;
-            this.fenceWood.setMatrixAt(nFence, fMat);
-            nFence++;
-            const dxF = px - centerWX, dzF = pz - centerWZ;
-            if (dxF * dxF + dzF * dzF <= microDetailR2 && nFenceSteel < this.fenceSteel.instanceMatrix.count) {
-              this.fenceSteel.setMatrixAt(nFenceSteel++, fMat);
-            }
-
-            this.colliders.push({
-              kind: 'box',
-              wx: px,
-              wy: s.height + 0.66,
-              wz: pz,
-              yaw,
-              hx: this.fenceSpan * 0.5 + 0.04,
-              hy: 0.72,
-              hz: 0.16,
-              label: 'fence',
-            });
+            tryPlaceFenceBay(px, pz, yaw, 9.0, 7.2);
           }
         }
 
-        // Sculpted Round & Rectangular Hay Bales in Stubble Fields (MODELLO_BALLA_FIENO.html — ALL TANGIBLE!)
-        const baleSlots = Math.round(5 * dens);
-        for (let b = 0; b < baleSlots; b++) {
-          const bx = baseX + hash(this.seed, cx, cz, 400 + b) * CELL_SIZE;
-          const bz = baseZ + hash(this.seed, cx, cz, 420 + b) * CELL_SIZE;
-          if (fieldAt(this.seed, bx, bz) !== 2) continue;
-          const s = this.roads.sample(bx, bz, this.tmpSample);
-          if (s.asphalt < 8.5 || s.dirt < 7.5) continue;
+        // Sculpted Round & Rectangular Hay Bales in Harvested Stubble Fields (natural pairs/triplets, ALL TANGIBLE!)
+        const baleClusters = Math.round(3 * dens);
+        for (let b = 0; b < baleClusters; b++) {
+          const bx0 = baseX + 10 + hash(this.seed, cx, cz, 400 + b) * (CELL_SIZE - 20);
+          const bz0 = baseZ + 10 + hash(this.seed, cx, cz, 420 + b) * (CELL_SIZE - 20);
+          if (fieldAt(this.seed, bx0, bz0) !== 2) continue;
 
-          const isRound = hash(this.seed, cx, cz, 430 + b) > 0.34;
-          const byaw = hash(this.seed, cx, cz, 460 + b) * Math.PI;
+          const isRound = hash(this.seed, cx, cz, 430 + b) > 0.32;
+          const groupN = 1 + Math.floor(hash(this.seed, cx, cz, 435 + b) * 3); // 1..3 bales grouped cleanly
+          const lineAng = hash(this.seed, cx, cz, 455 + b) * Math.PI;
 
-          if (isRound && nRoundHay < this.roundHayCore.instanceMatrix.count) {
-            const sc = 0.92 + hash(this.seed, cx, cz, 440 + b) * 0.24;
-            const rMat = this.setYMatrix(bx - originX, s.height - 0.04, bz - originZ, byaw, sc);
-            this.roundHayCore.setMatrixAt(nRoundHay, rMat);
-            nRoundHay++;
-            const dxH = bx - centerWX, dzH = bz - centerWZ;
-            if (dxH * dxH + dzH * dzH <= microDetailR2 && nRoundHayDetail < this.roundHayTwine.instanceMatrix.count) {
-              this.roundHayTwine.setMatrixAt(nRoundHayDetail, rMat);
-              this.roundHayTufts.setMatrixAt(nRoundHayDetail, rMat);
-              nRoundHayDetail++;
+          for (let g = 0; g < groupN; g++) {
+            const offD = g === 0 ? 0 : (isRound ? 2.6 + g * 1.9 : 1.5 + g * 1.2);
+            const jitter = (hash(this.seed, cx, cz, 470 + b * 4 + g) - 0.5) * 1.1;
+            const bx = bx0 + Math.cos(lineAng) * offD - Math.sin(lineAng) * jitter;
+            const bz = bz0 + Math.sin(lineAng) * offD + Math.cos(lineAng) * jitter;
+            if (fieldAt(this.seed, bx, bz) !== 2) continue;
+            const s = this.roads.sample(bx, bz, this.tmpSample);
+            if (s.asphalt < 9.0 || s.dirt < 8.0) continue;
+            if (!isClearOfBuildings(bx, bz, 2.2) || !isClear(bx, bz, 1.5)) continue;
+
+            const byaw = lineAng + (hash(this.seed, cx, cz, 460 + b * 4 + g) - 0.5) * 0.5;
+            if (isRound && this.roundHayTransforms.length < maxRoundHay) {
+              const sc = 0.92 + hash(this.seed, cx, cz, 440 + b * 4 + g) * 0.22;
+              this.roundHayTransforms.push({ wx: bx, wy: s.height - 0.04, wz: bz, yaw: byaw, sc });
+              markFootprint(bx, bz, 1.15 * sc);
+              this.colliders.push({
+                kind: 'box',
+                wx: bx,
+                wy: s.height + 0.72 * sc,
+                wz: bz,
+                yaw: byaw,
+                hx: 0.64 * sc,
+                hy: 0.72 * sc,
+                hz: 0.72 * sc,
+                label: 'hay_round',
+              });
+            } else if (!isRound && this.rectHayTransforms.length < maxRectHay) {
+              const sc = 0.96 + hash(this.seed, cx, cz, 445 + b * 4 + g) * 0.20;
+              this.rectHayTransforms.push({ wx: bx, wy: s.height - 0.02, wz: bz, yaw: byaw, sc });
+              markFootprint(bx, bz, 0.9 * sc);
+              this.colliders.push({
+                kind: 'box',
+                wx: bx,
+                wy: s.height + 0.27 * sc,
+                wz: bz,
+                yaw: byaw,
+                hx: 0.56 * sc,
+                hy: 0.28 * sc,
+                hz: 0.25 * sc,
+                label: 'hay_rect',
+              });
             }
-            this.colliders.push({
-              kind: 'box',
-              wx: bx,
-              wy: s.height + 0.72 * sc,
-              wz: bz,
-              yaw: byaw,
-              hx: 0.64 * sc,
-              hy: 0.72 * sc,
-              hz: 0.72 * sc,
-              label: 'hay_round',
-            });
-          } else if (!isRound && nRectHay < this.rectHayCore.instanceMatrix.count) {
-            const sc = 0.96 + hash(this.seed, cx, cz, 445 + b) * 0.20;
-            const rMat = this.setYMatrix(bx - originX, s.height - 0.02, bz - originZ, byaw, sc);
-            this.rectHayCore.setMatrixAt(nRectHay, rMat);
-            nRectHay++;
-            const dxH = bx - centerWX, dzH = bz - centerWZ;
-            if (dxH * dxH + dzH * dzH <= microDetailR2 && nRectHayDetail < this.rectHayTwine.instanceMatrix.count) {
-              this.rectHayTwine.setMatrixAt(nRectHayDetail, rMat);
-              this.rectHayTufts.setMatrixAt(nRectHayDetail, rMat);
-              nRectHayDetail++;
-            }
-            this.colliders.push({
-              kind: 'box',
-              wx: bx,
-              wy: s.height + 0.27 * sc,
-              wz: bz,
-              yaw: byaw,
-              hx: 0.56 * sc,
-              hy: 0.28 * sc,
-              hz: 0.25 * sc,
-              label: 'hay_rect',
-            });
           }
         }
 
-        // Scattered Roadside & Field Edge Boulders (TANGIBLE!)
-        const rockSlots = Math.round(5 * dens);
-        for (let k = 0; k < rockSlots; k++) {
+        // Natural Roadside & Field-Edge Boulder Clusters (never on roads or inside structures, ALL TANGIBLE!)
+        const rockClusters = Math.round(3 * dens);
+        for (let k = 0; k < rockClusters; k++) {
           if (nRock >= this.boulders.instanceMatrix.count) break;
-          const rx = baseX + hash(this.seed, cx, cz, 500 + k) * CELL_SIZE;
-          const rz = baseZ + hash(this.seed, cx, cz, 520 + k) * CELL_SIZE;
-          const s = this.roads.sample(rx, rz, this.tmpSample);
-          const near = Math.min(s.asphalt, s.dirt);
-          if (near < 3.8 || near > 22) continue;
-          const sc = 0.42 + hash(this.seed, cx, cz, 540 + k) * 0.92;
-          this.dummy.position.set(rx - originX, s.height - 0.12, rz - originZ);
-          this.dummy.rotation.set(
-            hash(this.seed, cx, cz, 560 + k) * 0.4,
-            hash(this.seed, cx, cz, 580 + k) * 6.28,
-            hash(this.seed, cx, cz, 590 + k) * 0.4,
-          );
-          this.dummy.scale.set(sc * 1.2, sc * 0.72, sc);
-          this.dummy.updateMatrix();
-          this.boulders.setMatrixAt(nRock++, this.dummy.matrix);
-          this.colliders.push({
-            kind: 'cylinder',
-            wx: rx,
-            wy: s.height + 0.32 * sc,
-            wz: rz,
-            yaw: 0,
-            hx: 0.68 * sc,
-            hy: 0.46 * sc,
-            hz: 0.68 * sc,
-            label: 'boulder',
-          });
+          const rx0 = baseX + hash(this.seed, cx, cz, 500 + k) * CELL_SIZE;
+          const rz0 = baseZ + hash(this.seed, cx, cz, 520 + k) * CELL_SIZE;
+          const s0 = this.roads.sample(rx0, rz0, this.tmpSample);
+          const near = Math.min(s0.asphalt, s0.dirt);
+          if (near < 5.0 || near > 24) continue;
+          const rockN = 1 + Math.floor(hash(this.seed, cx, cz, 535 + k) * 2.4);
+          for (let rg = 0; rg < rockN; rg++) {
+            if (nRock >= this.boulders.instanceMatrix.count) break;
+            const ang = hash(this.seed, cx, cz, 545 + k * 4 + rg) * Math.PI * 2;
+            const dist = rg === 0 ? 0 : 1.0 + hash(this.seed, cx, cz, 555 + k * 4 + rg) * 1.8;
+            const rx = rx0 + Math.cos(ang) * dist;
+            const rz = rz0 + Math.sin(ang) * dist;
+            const s = this.roads.sample(rx, rz, this.tmpSample);
+            if (Math.min(s.asphalt, s.dirt) < 4.5 || !isClearOfBuildings(rx, rz, 2.2) || !isClear(rx, rz, 1.4)) continue;
+            const sc = (rg === 0 ? 0.55 : 0.34) + hash(this.seed, cx, cz, 540 + k * 4 + rg) * 0.65;
+            this.dummy.position.set(rx - originX, s.height - 0.12, rz - originZ);
+            this.dummy.rotation.set(
+              hash(this.seed, cx, cz, 560 + k * 4 + rg) * 0.4,
+              hash(this.seed, cx, cz, 580 + k * 4 + rg) * 6.28,
+              hash(this.seed, cx, cz, 590 + k * 4 + rg) * 0.4,
+            );
+            this.dummy.scale.set(sc * 1.2, sc * 0.72, sc);
+            this.dummy.updateMatrix();
+            this.boulders.setMatrixAt(nRock++, this.dummy.matrix);
+            this.colliders.push({
+              kind: 'cylinder',
+              wx: rx,
+              wy: s.height + 0.32 * sc,
+              wz: rz,
+              yaw: 0,
+              hx: 0.68 * sc,
+              hy: 0.46 * sc,
+              hz: 0.68 * sc,
+              label: 'boulder',
+            });
+          }
         }
       }
     }
@@ -1346,26 +2484,10 @@ export class EnvironmentProps {
       }
     };
 
-    const showMicro = this.qualityLevel >= 1;
     for (let p = 0; p < this.farmParts.length; p++) commit(this.farmParts[p]!, nFarm);
     for (let p = 0; p < this.outpostParts.length; p++) commit(this.outpostParts[p]!, nOutpost);
     this.farmRotors.count = this.rotorOrigins.length;
     this.farmRotors.visible = this.rotorOrigins.length > 0;
-    commit(this.oakWood, nOak);
-    commit(this.oakCore, nOak);
-    commit(this.oakFoliage, nOak);
-    commit(this.meadowWood, nMeadow);
-    commit(this.meadowCore, nMeadow);
-    commit(this.meadowFoliage, nMeadow);
-    commit(this.fenceWood, nFence);
-    commit(this.fenceSteel, nFenceSteel, showMicro);
-    commit(this.roundHayCore, nRoundHay);
-    commit(this.roundHayTwine, nRoundHayDetail);
-    commit(this.roundHayTufts, nRoundHayDetail, showMicro);
-    commit(this.rectHayCore, nRectHay);
-    commit(this.rectHayTwine, nRectHayDetail);
-    commit(this.rectHayTufts, nRectHayDetail, showMicro);
-    commit(this.poles, nPole);
     commit(this.boulders, nRock);
     commit(this.diamondSignPosts, nDiamondSign);
     commit(this.diamondSignFaces, nDiamondSign);
@@ -1380,11 +2502,13 @@ export class EnvironmentProps {
     }
     this.powerLineGeo.setDrawRange(0, lineVert);
 
-    this.applyExternalTransforms(originX, originZ);
+    this.refreshDistanceBuckets(this.lastPlayerX, this.lastPlayerZ);
     this.collidersVersion++;
   }
 
   update(dt: number, worldX: number, worldZ: number, origin: { x: number; z: number }): void {
+    this.lastPlayerX = worldX;
+    this.lastPlayerZ = worldZ;
     const cx = Math.floor(worldX / CELL_SIZE);
     const cz = Math.floor(worldZ / CELL_SIZE);
     if (cx !== this.lastCellX || cz !== this.lastCellZ) {
@@ -1397,6 +2521,12 @@ export class EnvironmentProps {
       const oz = this.builtOriginZ - origin.z;
       if (this.group.position.x !== ox || this.group.position.z !== oz) {
         this.group.position.set(ox, 0, oz);
+      }
+      // Refresh shadow-range & LOD buckets only on quality switch, async GLTF load, or >=14m travel (~0.02ms)
+      const bdx = worldX - this.lastBucketX;
+      const bdz = worldZ - this.lastBucketZ;
+      if (this.bucketsDirty || bdx * bdx + bdz * bdz >= 196) {
+        this.refreshDistanceBuckets(worldX, worldZ);
       }
     }
 

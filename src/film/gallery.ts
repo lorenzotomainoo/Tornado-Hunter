@@ -33,25 +33,41 @@ export async function warmGalleryStorage(): Promise<number> {
   }
 }
 
-export function createGallery() {
+export function createGallery(onToggle?: (open: boolean, fromEscape?: boolean) => void) {
   const root = document.createElement('div');
   root.id = 'gallery';
   root.hidden = true;
+  root.tabIndex = -1;
   document.body.appendChild(root);
   let urls: string[] = [];
+  let drawSeq = 0;
 
   async function save(clip: Clip): Promise<void> {
     await run('readwrite', (s) => s.put(clip));
     for (const extra of (await all()).slice(KEEP)) await run('readwrite', (s) => s.delete(extra.id));
   }
 
-  async function draw(): Promise<void> {
-    const clips = await all();
-    urls.forEach(URL.revokeObjectURL);
-    urls = [];
+  function renderShell(): HTMLElement {
     root.innerHTML =
       '<div class="screen-head"><button type="button" class="back" aria-label="Indietro" title="Indietro (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H6M12 6l-6 6 6 6"/></svg></button><h1>Galleria</h1></div><main></main>';
-    root.querySelector<HTMLButtonElement>('.back')!.onclick = toggle;
+    root.querySelector<HTMLButtonElement>('.back')!.onclick = () => toggle(false);
+    return root.querySelector('main')!;
+  }
+
+  async function draw(): Promise<void> {
+    const seq = ++drawSeq;
+    // Render header & Back button SYNCHRONOUSLY before awaiting IndexedDB so UI is never blank/unclickable!
+    const main = renderShell();
+    let clips: Clip[] = [];
+    try {
+      clips = await all();
+    } catch {
+      return;
+    }
+    if (seq !== drawSeq || root.hidden) return;
+    urls.forEach(URL.revokeObjectURL);
+    urls = [];
+    main.innerHTML = '';
     for (const c of clips) {
       const url = URL.createObjectURL(c.blob);
       urls.push(url);
@@ -72,7 +88,7 @@ export function createGallery() {
       card.innerHTML = `${mediaHtml}
         <p><b>${'★'.repeat(c.stars)}<i>${'★'.repeat(5 - c.stars)}</i></b><span>${c.score}</span></p>
         <p><span>${c.label}</span><span>${metaRight}</span></p>
-        <p><a download="${dlName}" href="${url}">Esporta</a><button>Elimina</button></p>`;
+        <p><a download="${dlName}" href="${url}">Esporta</a><button type="button">Elimina</button></p>`;
       if (isPhoto) {
         card.querySelector('img')!.onclick = () => {
           const lb = document.createElement('div');
@@ -83,14 +99,25 @@ export function createGallery() {
         };
       }
       card.querySelector('button')!.onclick = async () => { await run('readwrite', (s) => s.delete(c.id)); await draw(); };
-      root.querySelector('main')!.appendChild(card);
+      main.appendChild(card);
     }
   }
 
-  function toggle(): void {
-    root.hidden = !root.hidden;
-    if (!root.hidden) { document.exitPointerLock(); void draw(); }
-    else root.querySelectorAll('video').forEach((v) => v.pause());
+  function toggle(fromEscape = false): void {
+    const opening = root.hidden;
+    root.hidden = !opening;
+    if (opening) {
+      if (document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+        document.exitPointerLock();
+      }
+      void draw();
+      root.focus({ preventScroll: true });
+    } else {
+      document.getElementById('lightbox')?.remove();
+      root.querySelectorAll('video').forEach((v) => v.pause());
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    }
+    onToggle?.(opening, fromEscape);
   }
 
   return { save, toggle, get open() { return !root.hidden; } };

@@ -55,7 +55,8 @@ const funnelShader = /* glsl */ `
   // 3) Rotating lowered wall-cloud collar merging seamlessly into supercell deck
   // 4) Sub-vortices (for Multivortice morphology)
   // 5) Ground debris cloud & radial outflow dust skirt
-  vec2 densityLayers(vec3 p, VortexParams vp, bool farLod) {
+  // detailLod: 2 = full close (<850m), 1 = medium (850..1150m, skip curl), 0 = far (>1150m, macro-only)
+  vec2 densityLayers(vec3 p, VortexParams vp, int detailLod) {
     float h = clamp(p.y * INV_H, 0.0, 1.0);
 
     // Organic sinuous S-curve bend + height-varying sway (stronger on narrow rope tornadoes!)
@@ -71,32 +72,32 @@ const funnelShader = /* glsl */ `
     float collarFlare = smoothstep(0.66, 1.0, h) * (1.45 + flare * 0.65);
     float r = radius * (0.92 + 0.12 * sin(h * 9.0 - time * 1.2) + flare * h * h + collarFlare);
 
-    // Exact empty-space bounding rejection skips cos/sin + 3x 3D noise fetches in clear air!
+    // Tight empty-space bounding rejection skips cos/sin + 3x 3D noise fetches in clear air!
     float dBase = length(p.xz);
-    float maxBodyR = h > 0.66 ? max(r * 2.25, r * 1.8 + 235.0) : r * 2.25;
+    float maxBodyR = h > 0.68 ? max(r * 2.0, r * 1.75 + 225.0) : r * 2.0;
     bool inBody = d < maxBodyR;
     bool inSkirt = dust > 0.001 && p.y < vp.skirtH && dBase < vp.skirtMaxR;
     if (!inBody && !inSkirt) return vec2(0.0);
 
     // Differential rotation: inner core spins faster than outer sheath & upper collar!
     float angCore = time * vp.baseOmega - h * (7.5 + vp.ropeFactor * 4.0);
-    float angSheath = time * vp.baseOmega * 0.55 - h * 4.2;
-
     float csC = cos(angCore), snC = sin(angCore);
     vec2 qCore = mat2(csC, snC, -snC, csC) * q;
-    float csS = cos(angSheath), snS = sin(angSheath);
-    vec2 qSheath = mat2(csS, snS, -snS, csS) * q;
 
     // Perlin-Worley FBM + upward helical advection (rising condensation spirals!)
     vec4 nMacro = n4(vec3(qCore.x, p.y - vp.upMacro, qCore.y) * vp.invScale);
-    vec4 nDetail = n4(vec3(qSheath.x, p.y - vp.upDetail, qSheath.y) * vp.invDetailScale);
-    // Curl-like UV distortion creating dramatic horizontal striated inflow bands (skip when pure skirt or far LOD)
-    float nCurl;
-    if (inBody && !farLod) {
-      vec3 curlWarp = vec3(nMacro.g - 0.5, nMacro.b - 0.5, nMacro.r - 0.5) * (vp.scale * 0.26);
-      nCurl = n4((vec3(qSheath.x, p.y - vp.upCurl, qSheath.y) + curlWarp) * vp.invCurlScale).a;
-    } else {
-      nCurl = nMacro.a;
+    vec4 nDetail = nMacro;
+    float nCurl = nMacro.a;
+    if (detailLod >= 1) {
+      float angSheath = time * vp.baseOmega * 0.55 - h * 4.2;
+      float csS = cos(angSheath), snS = sin(angSheath);
+      vec2 qSheath = mat2(csS, snS, -snS, csS) * q;
+      nDetail = n4(vec3(qSheath.x, p.y - vp.upDetail, qSheath.y) * vp.invDetailScale);
+      // Curl-like UV distortion creating dramatic horizontal striated inflow bands (close range only)
+      if (inBody && detailLod >= 2) {
+        vec3 curlWarp = vec3(nMacro.g - 0.5, nMacro.b - 0.5, nMacro.r - 0.5) * (vp.scale * 0.26);
+        nCurl = n4((vec3(qSheath.x, p.y - vp.upCurl, qSheath.y) + curlWarp) * vp.invCurlScale).a;
+      }
     }
 
     float body = 0.0;
@@ -150,7 +151,7 @@ const funnelShader = /* glsl */ `
     return vec2(totalD, dustWeight);
   }
 
-  // Lightweight macro-only density for self-shadowing & sky-occlusion taps (1 3D fetch + 1 rotation vs 3 fetches + 2 rotations!)
+  // Lightweight macro-only density for self-shadowing & sky-occlusion taps (1 3D fetch + 1 rotation)
   float densityShadow(vec3 p, VortexParams vp) {
     float h = clamp(p.y * INV_H, 0.0, 1.0);
     vec2 sway = vec2(
@@ -162,9 +163,10 @@ const funnelShader = /* glsl */ `
 
     float collarFlare = smoothstep(0.66, 1.0, h) * (1.45 + flare * 0.65);
     float r = radius * (0.92 + flare * h * h + collarFlare);
-    float maxBodyR = h > 0.66 ? max(r * 2.15, r * 1.75 + 210.0) : r * 2.15;
+    float dBase = length(p.xz);
+    float maxBodyR = h > 0.68 ? max(r * 2.0, r * 1.75 + 210.0) : r * 2.0;
     bool inBody = d < maxBodyR;
-    bool inSkirt = dust > 0.001 && p.y < vp.skirtH && length(p.xz) < vp.skirtMaxR;
+    bool inSkirt = dust > 0.001 && p.y < vp.skirtH && dBase < vp.skirtMaxR;
     if (!inBody && !inSkirt) return 0.0;
 
     float angCore = time * vp.baseOmega - h * (7.5 + vp.ropeFactor * 4.0);
@@ -184,7 +186,7 @@ const funnelShader = /* glsl */ `
 
     float skirt = 0.0;
     if (inSkirt) {
-      skirt = dust * smoothstep(vp.skirtR, radius * 0.35, length(p.xz) + turb * (radius * 1.2 + 20.0)) * smoothstep(vp.skirtH, 2.0, p.y);
+      skirt = dust * smoothstep(vp.skirtR, radius * 0.35, dBase + turb * (radius * 1.2 + 20.0)) * smoothstep(vp.skirtH, 2.0, p.y);
     }
     return clamp(max(body, skirt * 0.92), 0.0, 1.0) * fade;
   }
@@ -193,16 +195,33 @@ const funnelShader = /* glsl */ `
     vec3 ray = normalize(vWorld - cameraPosition);
     vec3 o = cameraPosition - base;
     float A = dot(ray.xz, ray.xz);
-    float B = dot(o.xz, ray.xz);
     float C = dot(o.xz, o.xz) - bound * bound;
-    float disc = B * B - A * C;
-    if (disc < 0.0) discard;
+    float t0;
+    float t1;
+    if (A > 1e-6) {
+      float B = dot(o.xz, ray.xz);
+      float disc = B * B - A * C;
+      if (disc < 0.0) discard;
+      float sqrtD = sqrt(disc);
+      float invA = 1.0 / A;
+      t0 = max((-B - sqrtD) * invA, 0.0);
+      t1 = (-B + sqrtD) * invA;
+    } else {
+      // Looking straight up/down inside bounding cylinder (guards against 0/0 NaN!)
+      if (C > 0.0) discard;
+      t0 = 0.0;
+      t1 = ${H}.0;
+    }
 
-    float sqrtD = sqrt(disc);
-    float t0 = max((-B - sqrtD) / A, 0.0);
-    float t1 = (-B + sqrtD) / A;
     if (ray.y < -0.0001) t1 = min(t1, -o.y / ray.y);
-    else if (ray.y > 0.0001) t1 = min(t1, (${H}.0 - o.y) / ray.y);
+    else if (ray.y > 0.0001) {
+      t1 = min(t1, (${H}.0 - o.y) / ray.y);
+      // Skip empty lower air while funnel is still descending from the wall cloud
+      if (dust <= 0.001 && reach < 0.88) {
+        float minFunnelY = max(0.0, (1.0 - reach - 0.10) * ${H}.0);
+        t0 = max(t0, (minFunnelY - o.y) / ray.y);
+      }
+    }
     if (t1 <= t0) discard;
 
     // Hoist all per-fragment vortex invariants once before the raymarch loop
@@ -223,11 +242,11 @@ const funnelShader = /* glsl */ `
     vp.reachLow = 1.0 - reach - 0.09;
     vp.reachHigh = 1.0 - reach + 0.05;
 
-    // Distance-adaptive raymarch steps + 2x empty-space stepping through outer bounding cylinder
+    // Distance-adaptive raymarch steps + 3-tier noise LOD + 2.5x empty-space stepping
     float distCam = length(o);
-    bool farLod = distCam > 950.0;
-    float distScale = mix(1.0, 0.52, smoothstep(400.0, 1450.0, distCam));
-    int steps = int(clamp(stormSteps * distScale, 16.0, 64.0));
+    int detailLod = distCam > 1150.0 ? 0 : (distCam > 850.0 ? 1 : 2);
+    float distScale = mix(1.0, 0.50, smoothstep(380.0, 1450.0, distCam));
+    int steps = int(clamp(stormSteps * distScale, 14.0, 56.0));
     float len = (t1 - t0) / float(steps);
     float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     float t = t0 + len * jitter;
@@ -235,36 +254,42 @@ const funnelShader = /* glsl */ `
     float through = 1.0;
     float first = -1.0;
     vec3 sum = vec3(0.0);
-    vec3 L = normalize(sunDir);
+    vec3 L = sunDir;
     vec3 sunShadowOff = L * (22.0 + radius * 0.25);
-    float forwardScatter = pow(max(dot(ray, L), 0.0), 4.0);
+    float fs = max(dot(ray, L), 0.0);
+    float fs2 = fs * fs;
+    float forwardScatter = fs2 * fs2;
     vec3 directMul = sunColor * (1.0 - night * 0.88) * 0.55;
+    vec3 rimSunMul = sunColor * forwardScatter * (1.0 - night) * 0.14;
     vec3 ambTint = tint * 1.15;
+    bool hasFlash = flash > 0.01;
+    vec3 flashTint = vec3(0.62, 0.74, 1.0) * flash * 0.65;
 
     vec3 dustCol = vec3(0.16, 0.11, 0.068);
     vec3 funnelMidCol = vec3(0.068, 0.082, 0.098);
     vec3 collarDarkCol = vec3(0.036, 0.045, 0.056);
-    bool coarse = true;
+    int emptyRun = 0;
+    float lastStride = len;
 
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < 56; i++) {
       if (t >= t1) break;
       vec3 p = o + ray * t;
-      vec2 res = densityLayers(p, vp, farLod);
+      vec2 res = densityLayers(p, vp, detailLod);
       float d = res.x;
       if (d > 0.01) {
-        if (coarse && t - len > t0) {
-          // Back-step once from empty-space stride to capture exact funnel silhouette edge
-          t -= len;
-          coarse = false;
+        if (emptyRun > 0 && t - lastStride * 0.5 > t0) {
+          // Back-step half the coarse stride to capture crisp funnel silhouette edge
+          t -= lastStride * 0.5;
           p = o + ray * t;
-          res = densityLayers(p, vp, farLod);
+          res = densityLayers(p, vp, detailLod);
           d = res.x;
         }
+        emptyRun = 0;
         if (d > 0.01) {
           float dustW = res.y;
           float hNorm = clamp(p.y * INV_H, 0.0, 1.0);
 
-          // Macro-only adaptive self-shadowing: skip skyOcc beyond 900m or deep core (<28%), skip both below 16%
+          // Macro-only adaptive self-shadowing: skip skyOcc beyond 900m or deep core, skip both below 18%
           float sunLit;
           float ambLit;
           if (through > 0.55 && t < 900.0) {
@@ -272,7 +297,7 @@ const funnelShader = /* glsl */ `
             float skyOcc = densityShadow(p + vec3(0.0, 32.0, 0.0), vp);
             sunLit = exp(-lightOcc * 2.6);
             ambLit = 0.42 + 0.58 * (1.0 - skyOcc * 0.72);
-          } else if (through > 0.16) {
+          } else if (through > 0.18) {
             float lightOcc = densityShadow(p + sunShadowOff, vp);
             sunLit = exp(-lightOcc * 2.6);
             ambLit = 0.48 + 0.38 * hNorm;
@@ -286,25 +311,25 @@ const funnelShader = /* glsl */ `
           vec3 c = baseAlbedo * (ambLit * ambTint + direct);
 
           // Silver lining on the thin sunlit edges of the funnel
-          c += sunColor * forwardScatter * (1.0 - d) * (1.0 - night) * 0.14 * (1.0 - dustW);
+          c += rimSunMul * (1.0 - d) * (1.0 - dustW);
 
           // Rim atmospheric edge sheen + eerie lightning flash silhouette backlighting!
-          if (flash > 0.01) {
-            float flashSide = 0.45 + 0.85 * (1.0 - d * 0.65);
-            c += vec3(0.62, 0.74, 1.0) * flash * flashSide * 0.65;
+          if (hasFlash) {
+            c += flashTint * (0.45 + 0.85 * (1.0 - d * 0.65));
           }
 
           float a = 1.0 - exp(-d * len * (0.115 + 0.045 * dustW));
           sum += c * a * through;
           through *= 1.0 - a;
           if (first < 0.0 && through < 0.90) first = t;
-          if (through < 0.035) break;
+          if (through < 0.045) break;
         }
-        coarse = false;
+        lastStride = len;
         t += len;
       } else {
-        coarse = true;
-        t += len * 2.0;
+        emptyRun++;
+        lastStride = emptyRun > 1 ? len * 2.5 : len * 2.0;
+        t += lastStride;
       }
     }
 
@@ -389,11 +414,6 @@ function createVortex(scene: THREE.Scene, noise: THREE.Data3DTexture, env: Recor
         uniform vec3 base;
         varying float vKind, vDist, vLight;
         void main() {
-          // Vertex-stage early clip skips trig & rasterization for inactive debris before full touchdown
-          if (seed.x * 0.92 > dust) {
-            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-            return;
-          }
           float speedScale = 0.045 + 0.11 * seed.y + efNorm * 0.05;
           float life = fract(seed.x + time * speedScale);
           // Spiral inflow at base -> rapid ascent -> radial ejection higher up
@@ -492,20 +512,30 @@ function createVortex(scene: THREE.Scene, noise: THREE.Data3DTexture, env: Recor
           // Cap world puff size on massive Wedge tornadoes to prevent catastrophic full-screen alpha overdraw
           float baseSize = min(16.0 + radius * 0.42, 115.0);
           float size = baseSize * (0.65 + life * 1.05) * (0.7 + seed.z * 0.6);
+
+          // View-space frustum cull + billboard construction avoids off-screen quad rasterization & extra matrix mul
+          vec4 vCenter = viewMatrix * vec4(center, 1.0);
+          float halfSz = size * 0.75;
+          if (
+            vCenter.z > halfSz ||
+            abs(vCenter.x * projectionMatrix[0][0]) > -vCenter.z + size ||
+            abs(vCenter.y * projectionMatrix[1][1]) > -vCenter.z + size
+          ) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
+
           // Camera-facing billboard with slow billowing rotation
           float rot = seed.w * 6.283 + time * (0.45 + seed.y * 0.6) * (seed.z > 0.5 ? 1.0 : -1.0);
           float cr = cos(rot), sr = sin(rot);
           vec2 local = mat2(cr, sr, -sr, cr) * position.xy * size;
-
-          vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
-          vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
-          vec3 world = center + camRight * local.x + camUp * local.y;
+          vCenter.xy += local;
 
           vUv = uv;
           vAlpha = alpha;
-          vDist = length(world - cameraPosition);
+          vDist = length(vCenter.xyz);
           vHeight = clamp(y * (1.0 / 90.0), 0.0, 1.0);
-          gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
+          gl_Position = projectionMatrix * vCenter;
         }
       `,
       fragmentShader: /* glsl */ `
@@ -567,14 +597,16 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
   const lastStampZ = [Number.NaN, Number.NaN];
   const infoBuf = { x: 0, z: 0, radius: 0, ef: 0, strength: 0, twins: false, contact: false, kindName: '', peakWind: 0 };
   let kind = -1, ef = 0, radius = 0, flareMul = 1, bendMul = 1, age = 0, duration = 1, heading = 0, speed = 10, seek = 0, strength = 0;
-  let baseSteps = 47;
+  let baseSteps = 44;
   let baseDebrisCount = 1800;
   let basePuffCount = 130;
+  let wasActive = false;
+  let hasStampedTrack = false;
 
   function applyQuality(profile: QualityProfile): void {
     const rawSteps = profile.tornadoSteps;
-    // Diminishing step curve above 44 (paired with 2x empty-space stepping gives crisp silhouettes with ~35% fewer steps)
-    const effSteps = rawSteps <= 44 ? rawSteps : Math.round(44 + (rawSteps - 44) * 0.45);
+    // Diminishing step curve above 40 (paired with 2.5x empty-space stepping & far LOD gives crisp silhouettes)
+    const effSteps = rawSteps <= 40 ? rawSteps : Math.round(40 + (rawSteps - 40) * 0.45);
     baseSteps = effSteps;
     baseDebrisCount = Math.min(3200, profile.tornadoDebrisCount);
     basePuffCount = Math.min(180, Math.max(60, Math.round(profile.tornadoDebrisCount * 0.055)));
@@ -675,20 +707,43 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
   }
 
   function update(dt: number, origin: { x: number; z: number }, truckX: number, truckZ: number): void {
+    if (kind >= 0 && (age += dt) > duration) kind = -1;
+
+    // Fast idle path: ZERO draw calls, ZERO GPU work, near-zero CPU when no tornado is active!
+    if (kind < 0) {
+      strength = 0;
+      if (wasActive) {
+        wasActive = false;
+        for (let i = 0; i < vortices.length; i++) {
+          const v = vortices[i]!;
+          v.funnel.visible = v.debris.visible = v.dustPuffs.visible = false;
+          lastStampX[i] = lastStampZ[i] = Number.NaN;
+          windSystem?.setVortex(i as 0 | 1, false, 0, 0, 20, 0, 0);
+        }
+        shared.twister.value.set(0, 0, 0, 0);
+      }
+      if (hasStampedTrack) {
+        track.recentre(truckX, truckZ);
+        shared.originMod.value.set(origin.x % (512 * TRACK), origin.z % (512 * TRACK));
+        track.flush();
+      }
+      return;
+    }
+
+    wasActive = true;
     track.recentre(truckX, truckZ);
     shared.originMod.value.set(origin.x % (512 * TRACK), origin.z % (512 * TRACK));
-    if (kind >= 0 && (age += dt) > duration) kind = -1;
     const t = age / duration;
-    strength = kind < 0 ? 0 : ramp(t, 0.12, 0.35) * (1 - ramp(t, 0.82, 1));
+    strength = ramp(t, 0.12, 0.35) * (1 - ramp(t, 0.82, 1));
 
-    heading += (Math.random() - 0.5) * dt * 0.8;
-    if ((seek -= dt) < -25) seek = Math.random() < 0.4 ? 12 : 0;
-    if (seek > 0) {
-      const to = Math.atan2(truckX - pos.x, truckZ - pos.y);
-      heading += Math.atan2(Math.sin(to - heading), Math.cos(to - heading)) * dt * 0.4;
-    }
-    const pace = speed * Math.max(0, 1 + 0.9 * Math.sin(age * 0.11) + 0.4 * Math.sin(age * 0.37));
-    if (kind >= 0) {
+    if (dt > 0) {
+      heading += (Math.random() - 0.5) * dt * 0.8;
+      if ((seek -= dt) < -25) seek = Math.random() < 0.4 ? 12 : 0;
+      if (seek > 0) {
+        const to = Math.atan2(truckX - pos.x, truckZ - pos.y);
+        heading += Math.atan2(Math.sin(to - heading), Math.cos(to - heading)) * dt * 0.4;
+      }
+      const pace = speed * Math.max(0, 1 + 0.9 * Math.sin(age * 0.11) + 0.4 * Math.sin(age * 0.37));
       pos.x += Math.sin(heading) * pace * dt;
       pos.y += Math.cos(heading) * pace * dt;
     }
@@ -699,7 +754,7 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
     const fadeVal = ramp(t, 0.08, 0.12) * (1 - ramp(t, 0.95, 1));
     for (let i = 0; i < vortices.length; i++) {
       const v = vortices[i]!;
-      const on = kind >= 0 && (i === 0 || kind === 4) && t > 0.08;
+      const on = (i === 0 || kind === 4) && t > 0.08;
       v.funnel.visible = on;
       // Skip debris & dust puff draws completely when funnel has no ground dust contact yet
       const hasGroundDust = on && dustVal > 0.005 && fadeVal > 0.005;
@@ -739,7 +794,8 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
         const distTruck = Math.hypot(wx - truckX, wz - truckZ);
         const distLod = 1 - 0.65 * ramp(distTruck, 320, 980);
         const twinScale = i ? 0.6 : 1.0;
-        v.gDebris.instanceCount = Math.max(120, Math.round(baseDebrisCount * distLod * twinScale));
+        const dustScale = dustVal * 1.12 > 1 ? 1 : dustVal * 1.12;
+        v.gDebris.instanceCount = Math.max(60, Math.round(baseDebrisCount * dustScale * distLod * twinScale));
         // Trim puff count gently at distance and on giant Wedge funnels to avoid excessive alpha overdraw
         const wedgeScale = r > 120 ? Math.max(0.62, 1 - (r - 120) / 600) : 1.0;
         v.gPuff.instanceCount = Math.max(36, Math.round(basePuffCount * (0.55 + 0.45 * distLod) * twinScale * wedgeScale));
@@ -764,6 +820,7 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
         if (Number.isNaN(dxS) || dxS * dxS + dzS * dzS >= 12.25) {
           lastStampX[i] = wx;
           lastStampZ[i] = wz;
+          hasStampedTrack = true;
           track.stamp(wx, wz, Math.min(r * 0.9, 300));
         }
       }

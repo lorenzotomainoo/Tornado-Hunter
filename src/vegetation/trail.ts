@@ -13,10 +13,11 @@ export function createTrail(TEXEL = 0.5) {
   texture.needsUpdate = true;
 
   const invTexel = 1 / TEXEL;
+  const MIN_UPLOAD_INTERVAL_MS = 40; // Caps 262KB texSubImage2D uploads at 25 Hz across 60/75/144Hz monitors
   let cx = 0;
   let cz = 0;
   let dirty = false;
-  let cooldown = 0; // 30 Hz upload cadence during continuous driving, 0-latency on first dirty frame after idle
+  let lastUploadMs = -MIN_UPLOAD_INTERVAL_MS;
 
   // Cached circle stamp half-widths for the most recent integer radius (avoids 40 Math.sqrt/frame)
   let cachedR = -1;
@@ -110,17 +111,12 @@ export function createTrail(TEXEL = 0.5) {
   }
 
   function flush(): void {
-    if (!dirty) {
-      cooldown = 0;
-      return;
-    }
-    if (cooldown > 0) {
-      cooldown--;
-      return;
-    }
+    if (!dirty) return;
+    const now = performance.now();
+    if (now - lastUploadMs < MIN_UPLOAD_INTERVAL_MS) return;
     texture.needsUpdate = true;
     dirty = false;
-    cooldown = 1; // Upload at most every 2 frames during continuous driving (halves 262KB texSubImage2D stalls)
+    lastUploadMs = now;
   }
 
   return { texture, recentre, stamp, flush };

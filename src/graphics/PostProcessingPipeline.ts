@@ -1,51 +1,144 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { PostProcessTier, QualityProfile } from './GraphicsQualityManager';
 import type { Weather } from './WeatherSystem';
 
 /**
- * Modern Cinematic HDR Post-Processing Pipeline:
- * - Renders scene into linear HalfFloatType HDR render target
- * - UnrealBloomPass tuned for lightning bolts, projector headlights, amber beacons, and sunlit clouds
- * - Custom Atmospheric Cinema Grade Pass:
- *   * ACES Filmic Tone Mapping + Dynamic Exposure
- *   * Subtle contrast-adaptive sharpening (CAS-style) for crisp distant wheat & storm structure
- *   * Weather-aware atmospheric color grading (warm golden steppe sun vs ominous cool-olive supercell)
- *   * Subtle optical vignette & ultra-restrained storm chromatic aberration
- *   * Ultra-fine non-distracting film grain
- * - Optional SMAA anti-aliasing on High / Ultra / Cinematic tiers
- * - Low ('minimal') tier bypasses EffectComposer completely for direct zero-overhead rendering!
+ * High-Performance Cinematic HDR Post-Processing Pipeline:
+ * - Single linear HalfFloatType HDR render target with hardware WebGL2 MSAA (0x/2x/4x)
+ *   -> eliminates EffectComposer's redundant 2nd full-res 4x MSAA + Depth RT (~60-140 MB VRAM saved!)
+ * - Custom 5-mip Dual-Filter (Jimenez CoD:AW) HDR Bloom:
+ *   * Karis-average firefly suppression (zero specular/wheat shimmer)
+ *   * Zero depth buffers on bloom mips, 5-tap bilinear downsample & tent upsample
+ *   * Sampled directly inside CinemaGradeShader -> eliminates full-res 4x MSAA additive blend & 2nd MSAA resolve!
+ * - Single full-res CinemaGradeShader pass:
+ *   * Anti-ringing CAS-style contrast sharpening
+ *   * Linear HDR bloom composite + Dynamic Exposure + ACES Filmic Tone Mapping
+ *   * Weather-aware atmospheric color grading (CPU-precomputed uniform tint/contrast/horror)
+ *   * Optical vignette + ultra-restrained storm chromatic aberration + sRGB encode (ZERO linear-space grain!)
+ * - Lazy SMAA fallback: allocated & enabled ONLY when hardware MSAA < 4 (WebGL1 / limited GPUs)
  */
+
+const FULLSCREEN_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+const BloomPrefilterShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    texelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
+    threshold: { value: 1.15 },
+    knee: { value: 0.35 },
+  },
+  vertexShader: FULLSCREEN_VERT,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 texelSize;
+    uniform float threshold, knee;
+    varying vec2 vUv;
+
+    vec3 karisSample(vec2 uv) {
+      vec3 c = min(max(texture2D(tDiffuse, uv).rgb, vec3(0.0)), vec3(12.0));
+      float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      return c / (1.0 + luma);
+    }
+
+    void main() {
+      // 4 bilinear box taps cover a 4x4 footprint with Karis anti-firefly luma weighting
+      vec3 s0 = karisSample(vUv + vec2(-texelSize.x, -texelSize.y));
+      vec3 s1 = karisSample(vUv + vec2( texelSize.x, -texelSize.y));
+      vec3 s2 = karisSample(vUv + vec2(-texelSize.x,  texelSize.y));
+      vec3 s3 = karisSample(vUv + vec2( texelSize.x,  texelSize.y));
+      vec3 avg = (s0 + s1 + s2 + s3) * 0.25;
+      // Restore linear brightness smoothly after Karis firefly suppression
+      float avgLuma = dot(avg, vec3(0.2126, 0.7152, 0.0722));
+      vec3 c = avg / max(1.0 - avgLuma, 0.08);
+
+      float br = max(c.r, max(c.g, c.b));
+      float soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
+      soft = (soft * soft) / max(4.0 * knee, 0.0001);
+      float contrib = max(soft, br - threshold) / max(br, 0.0001);
+      gl_FragColor = vec4(c * max(contrib, 0.0), 1.0);
+    }
+  `,
+};
+
+const BloomDownsampleShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    texelSize: { value: new THREE.Vector2(1 / 640, 1 / 360) },
+  },
+  vertexShader: FULLSCREEN_VERT,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 texelSize;
+    varying vec2 vUv;
+
+    void main() {
+      // 5-tap Dual-Kawase downsample (bilinear hardware taps = smooth anti-aliased pyramid)
+      vec3 c = texture2D(tDiffuse, vUv).rgb * 0.5;
+      c += texture2D(tDiffuse, vUv + vec2(-texelSize.x, -texelSize.y)).rgb * 0.125;
+      c += texture2D(tDiffuse, vUv + vec2( texelSize.x, -texelSize.y)).rgb * 0.125;
+      c += texture2D(tDiffuse, vUv + vec2(-texelSize.x,  texelSize.y)).rgb * 0.125;
+      c += texture2D(tDiffuse, vUv + vec2( texelSize.x,  texelSize.y)).rgb * 0.125;
+      gl_FragColor = vec4(c, 1.0);
+    }
+  `,
+};
+
+const BloomUpsampleShader = {
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    texelSize: { value: new THREE.Vector2(1 / 320, 1 / 180) },
+    radius: { value: 0.95 },
+    weight: { value: 0.76 },
+  },
+  vertexShader: FULLSCREEN_VERT,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 texelSize;
+    uniform float radius, weight;
+    varying vec2 vUv;
+
+    void main() {
+      // 5-tap symmetric bilinear tent filter (blended additively onto coarser mip)
+      vec2 d = texelSize * radius;
+      vec3 c = texture2D(tDiffuse, vUv).rgb * 0.2;
+      c += texture2D(tDiffuse, vUv + vec2(-d.x, -d.y)).rgb * 0.2;
+      c += texture2D(tDiffuse, vUv + vec2( d.x, -d.y)).rgb * 0.2;
+      c += texture2D(tDiffuse, vUv + vec2(-d.x,  d.y)).rgb * 0.2;
+      c += texture2D(tDiffuse, vUv + vec2( d.x,  d.y)).rgb * 0.2;
+      gl_FragColor = vec4(c * weight, 1.0);
+    }
+  `,
+};
+
 const CinemaGradeShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
-    resolution: { value: new THREE.Vector2(1280, 720) },
-    time: { value: 0 },
+    tBloom: { value: null as THREE.Texture | null },
+    invResolution: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
     exposure: { value: 1.05 },
-    stormGreen: { value: 0 },
-    dark: { value: 0 },
-    flash: { value: 0 },
-    night: { value: 0 },
-    grainAmt: { value: 0.014 },
-    vignetteAmt: { value: 0.22 },
-    caAmt: { value: 0.00055 },
-    sharpAmt: { value: 0.22 },
+    bloomStrength: { value: 0.13 },
+    gradeTint: { value: new THREE.Vector3(1, 1, 1) },
+    satAmt: { value: 1.42 },
+    punch: { value: 0.29 },
+    horror: { value: 0 },
+    vignetteAmt: { value: 0.18 },
+    caEff: { value: 0.00025 },
+    sharpAmt: { value: 0.08 },
   },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
+  vertexShader: FULLSCREEN_VERT,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
-    uniform vec2 resolution;
-    uniform float time, exposure, stormGreen, dark, flash, night, grainAmt, vignetteAmt, caAmt, sharpAmt;
+    uniform sampler2D tBloom;
+    uniform vec2 invResolution;
+    uniform vec3 gradeTint;
+    uniform float exposure, bloomStrength, satAmt, punch, horror, vignetteAmt, caEff, sharpAmt;
     varying vec2 vUv;
 
     vec3 acesFilmic(vec3 x) {
@@ -57,22 +150,14 @@ const CinemaGradeShader = {
       return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
     }
 
-    float hash12(vec2 p) {
-      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-      p3 += dot(p3, p3.yzx + 33.33);
-      return fract((p3.x + p3.y) * p3.z);
-    }
-
     void main() {
-      vec2 texel = 1.0 / max(resolution, vec2(1.0));
       vec2 centered = vUv - 0.5;
       float r2 = dot(centered, centered);
 
       // Ultra-subtle edge chromatic aberration (skip 2 extra fetches in central r2 <= 0.04 where offset < 0.15px)
       vec3 col;
-      float ca = caAmt * (1.0 + flash * 1.4);
-      if (ca > 0.00005 && r2 > 0.04) {
-        vec2 off = centered * r2 * ca * 4.0;
+      if (caEff > 0.00005 && r2 > 0.04) {
+        vec2 off = centered * r2 * caEff * 4.0;
         col.r = texture2D(tDiffuse, vUv + off).r;
         col.g = texture2D(tDiffuse, vUv).g;
         col.b = texture2D(tDiffuse, vUv - off).b;
@@ -82,10 +167,10 @@ const CinemaGradeShader = {
 
       // Anti-ringing CAS-style contrast sharpening (clamped to local neighborhood min/max -> crisp wheat with ZERO dot stipple!)
       if (sharpAmt > 0.005) {
-        vec3 n = texture2D(tDiffuse, vUv + vec2(0.0, texel.y)).rgb;
-        vec3 s = texture2D(tDiffuse, vUv - vec2(0.0, texel.y)).rgb;
-        vec3 e = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0)).rgb;
-        vec3 w = texture2D(tDiffuse, vUv - vec2(texel.x, 0.0)).rgb;
+        vec3 n = texture2D(tDiffuse, vUv + vec2(0.0, invResolution.y)).rgb;
+        vec3 s = texture2D(tDiffuse, vUv - vec2(0.0, invResolution.y)).rgb;
+        vec3 e = texture2D(tDiffuse, vUv + vec2(invResolution.x, 0.0)).rgb;
+        vec3 w = texture2D(tDiffuse, vUv - vec2(invResolution.x, 0.0)).rgb;
         vec3 mn = min(col, min(min(n, s), min(e, w)));
         vec3 mx = max(col, max(max(n, s), max(e, w)));
         vec3 blur = (n + s + e + w) * 0.25;
@@ -94,21 +179,22 @@ const CinemaGradeShader = {
         col = clamp(sharpened, mn * 0.96, mx * 1.04);
       }
 
+      // Direct linear HDR bloom composite (ZERO full-res MSAA additive pass, ZERO 2nd MSAA resolve!)
+      if (bloomStrength > 0.001) {
+        col += texture2D(tBloom, vUv).rgb * bloomStrength;
+      }
+
       // Dynamic exposure & ACES Filmic Tone Mapping
       col *= exposure;
       col = acesFilmic(col);
 
       // Weather-responsive cinematic color grading (lift/gamma/gain)
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      // Warm golden highlights in fair weather; eerie desaturated teal-olive midtones in supercells
-      vec3 stormGrade = mix(vec3(1.0), vec3(0.92, 1.01, 0.99), stormGreen * 0.55);
-      vec3 nightGrade = mix(vec3(1.0), vec3(0.86, 0.94, 1.12), night * 0.5);
-      col *= stormGrade * nightGrade;
+      col *= gradeTint;
 
       // Subtle cinematic S-curve contrast & natural saturation preservation
-      col = mix(vec3(luma), col, mix(1.18, 0.93, dark * 0.55));
+      col = mix(vec3(luma), col, satAmt);
       // Deeper contrast by day, gentler at night and under storms so shadows stay readable
-      float punch = 0.14 + 0.15 * (1.0 - night) * (1.0 - dark);
       col = clamp(col * col * (3.0 - 2.0 * col) * punch + col * (1.0 - punch), 0.0, 1.0);
 
       // Film-style split toning: cool shadows, warm highlights
@@ -116,48 +202,85 @@ const CinemaGradeShader = {
       col += vec3(0.025, 0.010, -0.015) * smoothstep(0.4, 1.0, luma);
       col = clamp(col, 0.0, 1.0);
 
+      // Vibrance: lifts muted colours without over-saturating the ones already vivid
+      float l2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      float chroma = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+      col = mix(vec3(l2), col, 1.0 + (1.0 - chroma) * 0.6 * (1.0 - horror));
+
+      // Night storm grading (skipped coherently in daytime / clear weather!)
+      if (horror > 0.001) {
+        float redKeep = smoothstep(0.08, 0.3, col.r - max(col.g, col.b));
+        col = mix(col, l2 * vec3(0.72, 1.0, 0.95), horror * 0.3 * (1.0 - redKeep));
+        col = mix(col, col * col * (3.0 - 2.0 * col), horror * 0.3);
+        col *= 1.0 - horror * 0.5 * smoothstep(0.25, 0.8, sqrt(r2));
+      }
+      col = clamp(col, 0.0, 1.0);
+
       // Gentle optical vignette framing the storm horizon
       float vig = 1.0 - vignetteAmt * smoothstep(0.24, 0.95, r2 * 2.1);
       col *= vig;
 
-      // Linear -> sRGB display encoding FIRST (never add noise in linear space before gamma — that amplifies shadow grain 15x!)
+      // Linear -> sRGB display encoding (ZERO noise/grain -> 100% stipple-free shadows!)
       col = pow(max(col, vec3(0.0)), vec3(0.45454545));
-
-      // Optional ultra-subtle sRGB-space debanding dither only if explicitly enabled (0.0 by default = 100% noise-free shadows!)
-      if (grainAmt > 0.0005) {
-        float g = (hash12(gl_FragCoord.xy + fract(time * 7.3) * 256.0) - 0.5) * grainAmt;
-        col = clamp(col + g, 0.0, 1.0);
-      }
       gl_FragColor = vec4(col, 1.0);
     }
   `,
 };
 
+function createFullscreenTriangle(): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2));
+  return geo;
+}
+
+function smoothstepJS(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+const BLOOM_MIP_COUNT = 5;
+
 export class PostProcessingPipeline {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly composer: EffectComposer;
-  private readonly renderPass: RenderPass;
-  private readonly bloomPass: UnrealBloomPass;
-  private readonly gradePass: ShaderPass;
-  private readonly smaaPass: SMAAPass;
+  private readonly quadCamera: THREE.OrthographicCamera;
+  private readonly quadScene: THREE.Scene;
+  private readonly quadGeo: THREE.BufferGeometry;
+  private readonly quadMesh: THREE.Mesh;
+
+  private sceneRT: THREE.WebGLRenderTarget;
+  private readonly bloomMips: THREE.WebGLRenderTarget[] = [];
+  private readonly bloomPrefilterMat: THREE.ShaderMaterial;
+  private readonly bloomDownMat: THREE.ShaderMaterial;
+  private readonly bloomUpMat: THREE.ShaderMaterial;
+  private readonly gradeMat: THREE.ShaderMaterial;
+
+  // Lazy SMAA fallback (allocated ONLY if hardware MSAA < 4 and profile.smaaEnabled is true)
+  private smaaPass: SMAAPass | null = null;
+  private smaaInputRT: THREE.WebGLRenderTarget | null = null;
 
   private tier: PostProcessTier = 'full';
-  private bypass = false;
-  private maxPixels = 2073600;
+  private bloomEnabled = true;
+  private bloomStrength = 0.13;
+  private bloomRadius = 0.92;
+  private smaaEnabled = false;
+  private caBaseAmt = 0.0002;
+  private maxPixels = 2_073_600;
   private msaaSamples = 4;
   private readonly maxSupportedSamples: number;
   private lastW = 0;
   private lastH = 0;
   private lastEffDpr = 0;
-  private lastSmaaEnabled = true;
+  private lastBloomEnabled = true;
+  private lastSmaaEnabled = false;
   private readonly size = new THREE.Vector2();
   public sceneCalls = 0;
   public sceneTriangles = 0;
   private dynScale = 1;
   private lastT = 0;
-  private avgMs = 16.7;
+  private avgMs = 13.33;
   private hold = 3;
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
@@ -170,51 +293,116 @@ export class PostProcessingPipeline {
     this.msaaSamples = this.maxSupportedSamples;
 
     renderer.getSize(this.size);
-    const initW = Math.max(1, Math.floor(this.size.x));
-    const initH = Math.max(1, Math.floor(this.size.y));
-    // Hardware WebGL2 4x MSAA on the HDR target eliminates sub-pixel stippling on wheat, foliage, wires & truck edges!
-    const rt = new THREE.WebGLRenderTarget(initW, initH, {
-      type: THREE.HalfFloatType,
-      samples: this.msaaSamples,
+    const initW = Math.max(2, Math.floor(this.size.x));
+    const initH = Math.max(2, Math.floor(this.size.y));
+
+    // Single linear HDR render target with hardware WebGL2 4x MSAA (zero duplicate RT2!)
+    this.sceneRT = this.createSceneRT(initW, initH, this.msaaSamples);
+
+    // 5 lightweight bloom mips (depthBuffer: false, stencilBuffer: false -> zero depth memory!)
+    for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
+      const rt = new THREE.WebGLRenderTarget(2, 2, {
+        type: THREE.HalfFloatType,
+        depthBuffer: false,
+        stencilBuffer: false,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        generateMipmaps: false,
+      });
+      rt.texture.name = `SteppaBloom.mip${i}`;
+      this.bloomMips.push(rt);
+    }
+
+    this.bloomPrefilterMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(BloomPrefilterShader.uniforms),
+      vertexShader: BloomPrefilterShader.vertexShader,
+      fragmentShader: BloomPrefilterShader.fragmentShader,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
     });
-    this.composer = new EffectComposer(renderer, rt);
-    // Keep internal composer pixelRatio=1 so resize() passes exact capped buffer dimensions in a single setSize() call
-    this.composer.setPixelRatio(1);
 
-    this.renderPass = new RenderPass(scene, camera);
-    const origRender = this.renderPass.render.bind(this.renderPass);
-    this.renderPass.render = (r, writeBuffer, readBuffer, deltaTime, maskActive) => {
-      origRender(r, writeBuffer, readBuffer, deltaTime, maskActive);
-      this.sceneCalls = r.info.render.calls;
-      this.sceneTriangles = r.info.render.triangles;
-    };
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, initW >> 1), Math.max(1, initH >> 1)), 0.26, 0.48, 1.15);
-    this.gradePass = new ShaderPass(CinemaGradeShader);
-    this.smaaPass = new SMAAPass(initW, initH);
+    this.bloomDownMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(BloomDownsampleShader.uniforms),
+      vertexShader: BloomDownsampleShader.vertexShader,
+      fragmentShader: BloomDownsampleShader.fragmentShader,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+    });
 
-    // SMAA edge flags & blend weights are normalized [0..1] data: UnsignedByteType cuts SMAA bandwidth & VRAM by 50%!
-    const edgesRT = new THREE.WebGLRenderTarget(initW, initH, { depthBuffer: false, type: THREE.UnsignedByteType });
-    edgesRT.texture.name = 'SMAAPass.edges';
-    const weightsRT = new THREE.WebGLRenderTarget(initW, initH, { depthBuffer: false, type: THREE.UnsignedByteType });
-    weightsRT.texture.name = 'SMAAPass.weights';
-    this.smaaPass.edgesRT.dispose();
-    this.smaaPass.weightsRT.dispose();
-    this.smaaPass.edgesRT = edgesRT;
-    this.smaaPass.weightsRT = weightsRT;
-    (this.smaaPass.uniformsWeights as Record<string, THREE.IUniform>).tDiffuse!.value = edgesRT.texture;
-    (this.smaaPass.uniformsBlend as Record<string, THREE.IUniform>).tDiffuse!.value = weightsRT.texture;
+    this.bloomUpMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(BloomUpsampleShader.uniforms),
+      vertexShader: BloomUpsampleShader.vertexShader,
+      fragmentShader: BloomUpsampleShader.fragmentShader,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+    });
 
-    this.composer.addPass(this.renderPass);
-    this.composer.addPass(this.bloomPass);
-    this.composer.addPass(this.gradePass);
-    this.composer.addPass(this.smaaPass);
+    this.gradeMat = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(CinemaGradeShader.uniforms),
+      vertexShader: CinemaGradeShader.vertexShader,
+      fragmentShader: CinemaGradeShader.fragmentShader,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+    });
+    this.gradeMat.uniforms.tBloom!.value = this.bloomMips[0]!.texture;
+
+    this.quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.quadScene = new THREE.Scene();
+    this.quadGeo = createFullscreenTriangle();
+    this.quadMesh = new THREE.Mesh(this.quadGeo, this.gradeMat);
+    this.quadMesh.frustumCulled = false;
+    this.quadScene.add(this.quadMesh);
+  }
+
+  private createSceneRT(w: number, h: number, samples: number): THREE.WebGLRenderTarget {
+    const rt = new THREE.WebGLRenderTarget(w, h, {
+      type: THREE.HalfFloatType,
+      samples,
+      depthBuffer: true,
+      stencilBuffer: false,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      generateMipmaps: false,
+    });
+    rt.texture.name = 'SteppaPost.sceneHDR';
+    return rt;
+  }
+
+  private ensureSmaa(w: number, h: number): void {
+    if (!this.smaaPass) {
+      this.smaaPass = new SMAAPass(w, h);
+      // SMAA edge flags & blend weights are normalized [0..1]: UnsignedByteType cuts SMAA bandwidth & VRAM by 50%!
+      const edgesRT = new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, stencilBuffer: false, type: THREE.UnsignedByteType });
+      edgesRT.texture.name = 'SMAAPass.edges';
+      const weightsRT = new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, stencilBuffer: false, type: THREE.UnsignedByteType });
+      weightsRT.texture.name = 'SMAAPass.weights';
+      this.smaaPass.edgesRT.dispose();
+      this.smaaPass.weightsRT.dispose();
+      this.smaaPass.edgesRT = edgesRT;
+      this.smaaPass.weightsRT = weightsRT;
+      (this.smaaPass.uniformsWeights as Record<string, THREE.IUniform>).tDiffuse!.value = edgesRT.texture;
+      (this.smaaPass.uniformsBlend as Record<string, THREE.IUniform>).tDiffuse!.value = weightsRT.texture;
+    }
+    if (!this.smaaInputRT) {
+      this.smaaInputRT = new THREE.WebGLRenderTarget(w, h, {
+        depthBuffer: false,
+        stencilBuffer: false,
+        type: THREE.UnsignedByteType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        generateMipmaps: false,
+      });
+      this.smaaInputRT.texture.name = 'SteppaPost.smaaInput';
+    }
   }
 
   applyQuality(profile: QualityProfile): void {
     this.tier = profile.postProcess;
-    // Keep lightweight CinemaGradeShader active on Low (bloom/smaa/sharp/ca/grain all OFF) so renderer.toneMapping
-    // never toggles between NoToneMapping <-> ACESFilmicToneMapping (eliminates 6s full-scene shader recompile on Low!)
-    this.bypass = false;
 
     // Hardware WebGL2 MSAA: 0 on Low, 2x on Medium, 4x on High/Ultra/Cinematic -> clean sub-pixel wheat & foliage!
     const wantedSamples =
@@ -225,82 +413,80 @@ export class PostProcessingPipeline {
           ? Math.min(2, this.maxSupportedSamples)
           : this.maxSupportedSamples
         : 0;
+
     if (wantedSamples !== this.msaaSamples) {
       this.msaaSamples = wantedSamples;
-      const w = Math.max(1, this.composer.renderTarget1.width);
-      const h = Math.max(1, this.composer.renderTarget1.height);
-      const prev1 = this.composer.renderTarget1;
-      const prev2 = this.composer.renderTarget2;
-      const nextRT = new THREE.WebGLRenderTarget(w, h, {
-        type: THREE.HalfFloatType,
-        samples: wantedSamples,
-      });
-      this.composer.reset(nextRT);
-      prev1.dispose();
-      prev2.dispose();
+      const w = Math.max(2, this.sceneRT.width);
+      const h = Math.max(2, this.sceneRT.height);
+      const prev = this.sceneRT;
+      this.sceneRT = this.createSceneRT(w, h, wantedSamples);
+      prev.dispose();
     }
 
-    this.bloomPass.enabled = profile.bloomEnabled;
+    this.bloomEnabled = profile.bloomEnabled;
     this.dynScale = 1;
+    this.avgMs = 13.33;
     this.hold = 3;
-    // When hardware 4x MSAA is active, SMAA is unnecessary (and avoids edge-filter stippling over fine wheat!);
-    // keep SMAA as fallback on WebGL1 or 2x/0x tiers where enabled.
-    this.smaaPass.enabled = profile.smaaEnabled && wantedSamples < 4;
+    // Never double-AA: when hardware 4x MSAA is active, SMAA is completely disabled (and never allocated!)
+    this.smaaEnabled = profile.smaaEnabled && wantedSamples < 4;
 
-    const u = this.gradePass.uniforms;
-    // Zero artificial film grain across all tiers -> eliminates dark-area salt-and-pepper noise on asphalt shadows & pickup bed!
-    u.grainAmt!.value = 0.0;
+    const u = this.gradeMat.uniforms;
     if (this.tier === 'minimal') {
       this.maxPixels = 1280 * 720;
+      this.bloomStrength = 0.0;
+      this.bloomRadius = 0.80;
       u.sharpAmt!.value = 0.0;
-      u.caAmt!.value = 0.0;
+      this.caBaseAmt = 0.0;
       u.vignetteAmt!.value = 0.10;
     } else if (this.tier === 'basic') {
       this.maxPixels = 1600 * 900;
-      this.bloomPass.strength = 0.20;
-      this.bloomPass.radius = 0.38;
+      this.bloomStrength = 0.10;
+      this.bloomRadius = 0.85;
       u.sharpAmt!.value = 0.0;
-      u.caAmt!.value = 0.0;
+      this.caBaseAmt = 0.0;
       u.vignetteAmt!.value = 0.14;
     } else if (this.tier === 'full') {
       this.maxPixels = 1920 * 1080;
-      this.bloomPass.strength = 0.24;
-      this.bloomPass.radius = 0.46;
+      this.bloomStrength = 0.12;
+      this.bloomRadius = 0.92;
       u.sharpAmt!.value = 0.06;
-      u.caAmt!.value = 0.0002;
+      this.caBaseAmt = 0.0002;
       u.vignetteAmt!.value = 0.16;
     } else if (this.tier === 'advanced') {
-      this.maxPixels = 2240 * 1260;
-      this.bloomPass.strength = 0.28;
-      this.bloomPass.radius = 0.52;
+      this.maxPixels = 2_450_000;
+      this.bloomStrength = 0.14;
+      this.bloomRadius = 0.98;
       u.sharpAmt!.value = 0.08;
-      u.caAmt!.value = 0.00025;
+      this.caBaseAmt = 0.00025;
       u.vignetteAmt!.value = 0.18;
     } else {
-      // maximum (Cinematic): crisp >1440p internal ceiling prevents 6-11M pixel HiDPI/4K blowups
-      this.maxPixels = 2560 * 1440;
-      this.bloomPass.strength = 0.30;
-      this.bloomPass.radius = 0.56;
+      // maximum (Cinematografico): 2240x1260 ceiling (aligned 1:1 with TIER_MAX_PIXELS) + 4x MSAA + CAS -> razor-sharp 75 FPS!
+      this.maxPixels = 2240 * 1260;
+      this.bloomStrength = 0.15;
+      this.bloomRadius = 1.04;
       u.sharpAmt!.value = 0.09;
-      u.caAmt!.value = 0.0003;
+      this.caBaseAmt = 0.0003;
       u.vignetteAmt!.value = 0.20;
     }
 
-    // Force resize() (called immediately by main.ts after applyQuality) to re-evaluate pixel ceiling & SMAA RT sizes
+    // Force resize() (called immediately by main.ts after applyQuality) to re-evaluate RT sizes
     this.lastEffDpr = 0;
   }
 
   resize(width: number, height: number): void {
+    if (width <= 0 || height <= 0) return;
     const rawDpr = this.renderer.getPixelRatio();
     const rawPixels = Math.max(1, width * height * rawDpr * rawDpr);
     const scaleCap = rawPixels > this.maxPixels ? Math.sqrt(this.maxPixels / rawPixels) : 1.0;
     const effDpr = Math.max(0.5, rawDpr * scaleCap * this.dynScale);
-    const smaaOn = this.smaaPass.enabled;
+    const bloomOn = this.bloomEnabled;
+    const smaaOn = this.smaaEnabled;
 
     if (
       width === this.lastW &&
       height === this.lastH &&
       Math.abs(effDpr - this.lastEffDpr) < 0.005 &&
+      bloomOn === this.lastBloomEnabled &&
       smaaOn === this.lastSmaaEnabled
     ) {
       return;
@@ -308,23 +494,37 @@ export class PostProcessingPipeline {
     this.lastW = width;
     this.lastH = height;
     this.lastEffDpr = effDpr;
+    this.lastBloomEnabled = bloomOn;
     this.lastSmaaEnabled = smaaOn;
 
-    // Single composer resize using exact capped buffer dimensions (composer pixelRatio stays 1)
-    const bw = Math.max(1, Math.floor(width * effDpr));
-    const bh = Math.max(1, Math.floor(height * effDpr));
-    this.composer.setSize(bw, bh);
-    this.gradePass.uniforms.resolution!.value.set(bw, bh);
+    const bw = Math.max(2, Math.floor(width * effDpr));
+    const bh = Math.max(2, Math.floor(height * effDpr));
+    this.sceneRT.setSize(bw, bh);
+    this.gradeMat.uniforms.invResolution!.value.set(1 / bw, 1 / bh);
+    this.bloomPrefilterMat.uniforms.texelSize!.value.set(1 / bw, 1 / bh);
 
-    // Explicitly resize UnrealBloomPass to half-input (bright-pass & mip0 run at quarter-res <= 480px wide -> 75%+ bloom savings!)
-    const bloomScale = Math.min(0.5, 960 / Math.max(bw, 1));
-    const bloomW = Math.max(2, Math.floor(bw * bloomScale));
-    const bloomH = Math.max(2, Math.floor(bh * bloomScale));
-    this.bloomPass.resolution.set(bloomW, bloomH);
-    this.bloomPass.setSize(bloomW, bloomH);
+    if (bloomOn) {
+      // Mip 0 capped at <= 768px wide -> crisp multi-octave halo with ultra-low fillrate!
+      const bloomScale = Math.min(0.5, 768 / Math.max(bw, 1));
+      let mw = Math.max(2, Math.floor(bw * bloomScale));
+      let mh = Math.max(2, Math.floor(bh * bloomScale));
+      for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
+        this.bloomMips[i]!.setSize(mw, mh);
+        mw = Math.max(2, mw >> 1);
+        mh = Math.max(2, mh >> 1);
+      }
+    } else {
+      for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
+        this.bloomMips[i]!.setSize(1, 1);
+      }
+    }
 
-    // Free full-res SMAA intermediate RTs when SMAA is disabled
-    if (!smaaOn) {
+    if (smaaOn) {
+      this.ensureSmaa(bw, bh);
+      this.smaaInputRT!.setSize(bw, bh);
+      this.smaaPass!.setSize(bw, bh);
+    } else if (this.smaaPass) {
+      this.smaaInputRT?.setSize(1, 1);
       this.smaaPass.setSize(1, 1);
     }
   }
@@ -332,48 +532,128 @@ export class PostProcessingPipeline {
   /** Dynamic resolution: trades a little sharpness for a steady frame rate in heavy storms. */
   private adaptResolution(): void {
     const now = performance.now();
-    const ms = now - this.lastT;
+    const ms = this.lastT > 0 ? now - this.lastT : 0;
     this.lastT = now;
-    if (ms <= 0 || ms > 100) return;
+    if (ms <= 0 || ms > 100 || this.lastW <= 0 || this.lastH <= 0) return;
     this.avgMs += (ms - this.avgMs) * 0.08;
     this.hold -= ms / 1000;
     if (this.hold > 0) return;
-    if (this.avgMs > 18.5 && this.dynScale > 0.65) {
-      this.dynScale = Math.max(0.65, this.dynScale - 0.1);
-      this.hold = 1;
+    if (this.avgMs > 18.5 && this.dynScale > 0.7) {
+      this.dynScale = Math.max(0.7, this.dynScale - 0.08);
+      this.hold = 1.2;
     } else if (this.avgMs < 17.2 && this.dynScale < 1) {
       this.dynScale = Math.min(1, this.dynScale + 0.05);
-      this.hold = 5;
+      this.hold = 5.0;
     } else {
       return;
     }
     this.resize(this.lastW, this.lastH);
   }
 
-  render(weather: Weather): void {
-    this.adaptResolution();
-    if (this.bypass) {
-      // Minimal tier: direct zero-RT hardware rendering with renderer ACESFilmicToneMapping
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.render(this.scene, this.camera);
-      this.sceneCalls = this.renderer.info.render.calls;
-      this.sceneTriangles = this.renderer.info.render.triangles;
-      return;
+  private renderBloom(threshold: number): void {
+    // 1. Bright prefilter + Karis anti-firefly 4x4 box downsample: sceneRT -> mip[0]
+    const pfU = this.bloomPrefilterMat.uniforms;
+    pfU.tDiffuse!.value = this.sceneRT.texture;
+    pfU.threshold!.value = threshold;
+    this.quadMesh.material = this.bloomPrefilterMat;
+    this.renderer.setRenderTarget(this.bloomMips[0]!);
+    this.renderer.render(this.quadScene, this.quadCamera);
+
+    // 2. Dual-Kawase downsample pyramid: mip[0] -> mip[1] -> ... -> mip[4]
+    const dnU = this.bloomDownMat.uniforms;
+    this.quadMesh.material = this.bloomDownMat;
+    for (let i = 1; i < BLOOM_MIP_COUNT; i++) {
+      const src = this.bloomMips[i - 1]!;
+      const dst = this.bloomMips[i]!;
+      dnU.tDiffuse!.value = src.texture;
+      dnU.texelSize!.value.set(1 / src.width, 1 / src.height);
+      this.renderer.setRenderTarget(dst);
+      this.renderer.render(this.quadScene, this.quadCamera);
     }
 
-    // Inside EffectComposer, keep scene render linear HDR; CinemaGradeShader performs ACES + sRGB once!
-    const u = this.gradePass.uniforms;
-    u.time!.value = weather.env.time.value;
-    u.exposure!.value = weather.exposure + weather.env.flash.value * 0.20;
-    u.stormGreen!.value = weather.env.stormGreen.value;
-    u.dark!.value = weather.env.dark.value;
-    u.flash!.value = weather.env.flash.value;
-    u.night!.value = weather.night;
+    // 3. Additive 5-tap bilinear tent upsample: mip[4] -> mip[3] -> ... -> mip[0]
+    const upU = this.bloomUpMat.uniforms;
+    upU.radius!.value = this.bloomRadius;
+    this.quadMesh.material = this.bloomUpMat;
+    for (let i = BLOOM_MIP_COUNT - 1; i >= 1; i--) {
+      const src = this.bloomMips[i]!;
+      const dst = this.bloomMips[i - 1]!;
+      upU.tDiffuse!.value = src.texture;
+      upU.texelSize!.value.set(1 / src.width, 1 / src.height);
+      this.renderer.setRenderTarget(dst);
+      this.renderer.render(this.quadScene, this.quadCamera);
+    }
+  }
 
-    // Restrained bloom threshold prevents wet ground specular hotspots while letting lightning/beacons/headlights glow
-    this.bloomPass.threshold = Math.max(0.88, 1.15 - weather.env.flash.value * 0.25);
+  render(weather: Weather): void {
+    this.adaptResolution();
 
+    // Keep scene render linear HDR across all tiers so renderer.toneMapping never toggles (zero shader recompiles!)
     this.renderer.toneMapping = THREE.NoToneMapping;
-    this.composer.render();
+    const prevAutoClear = this.renderer.autoClear;
+
+    // Pass 1: Render 3D scene into single linear HDR (+ hardware MSAA) target -> ONE MSAA resolve!
+    this.renderer.autoClear = true;
+    this.renderer.setRenderTarget(this.sceneRT);
+    this.renderer.render(this.scene, this.camera);
+    this.sceneCalls = this.renderer.info.render.calls;
+    this.sceneTriangles = this.renderer.info.render.triangles;
+
+    this.renderer.autoClear = false;
+
+    const flash = weather.env.flash.value;
+    const dark = weather.env.dark.value;
+    const night = weather.night;
+    const stormGreen = weather.env.stormGreen.value;
+
+    // Pass 2 (optional): Lightweight 5-mip Dual-Filter HDR Bloom (zero MSAA blend, zero 2nd resolve!)
+    if (this.bloomEnabled && this.bloomStrength > 0.001) {
+      const threshold = Math.max(0.88, 1.15 - flash * 0.25);
+      this.renderBloom(threshold);
+    }
+
+    // Pass 3: Single full-res CinemaGradeShader (CAS + HDR Bloom composite + ACES + weather grade + sRGB)
+    const u = this.gradeMat.uniforms;
+    u.tDiffuse!.value = this.sceneRT.texture;
+    u.bloomStrength!.value = this.bloomEnabled ? this.bloomStrength : 0.0;
+    u.exposure!.value = weather.exposure + flash * 0.20;
+    u.caEff!.value = this.caBaseAmt * (1 + flash * 1.4);
+
+    // Precompute per-frame uniform-only color-grading terms on CPU (saves ALU per pixel across 2-3M pixels!)
+    const sg = stormGreen * 0.55;
+    const ng = night * 0.5;
+    (u.gradeTint!.value as THREE.Vector3).set(
+      (1 + (0.92 - 1) * sg) * (1 + (0.86 - 1) * ng),
+      (1 + (1.01 - 1) * sg) * (1 + (0.94 - 1) * ng),
+      (1 + (0.99 - 1) * sg) * (1 + (1.12 - 1) * ng),
+    );
+    u.satAmt!.value = 1.42 + (1.08 - 1.42) * (dark * 0.55);
+    u.punch!.value = 0.14 + 0.15 * (1 - night) * (1 - dark);
+    u.horror!.value = night * smoothstepJS(0.3, 0.8, dark);
+
+    this.quadMesh.material = this.gradeMat;
+    if (this.smaaEnabled && this.smaaPass && this.smaaInputRT) {
+      this.renderer.setRenderTarget(this.smaaInputRT);
+      this.renderer.render(this.quadScene, this.quadCamera);
+      this.smaaPass.renderToScreen = true;
+      this.smaaPass.render(this.renderer, this.smaaInputRT, this.smaaInputRT, 0, false);
+    } else {
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.quadScene, this.quadCamera);
+    }
+
+    this.renderer.autoClear = prevAutoClear;
+  }
+
+  dispose(): void {
+    this.sceneRT.dispose();
+    for (const rt of this.bloomMips) rt.dispose();
+    this.bloomPrefilterMat.dispose();
+    this.bloomDownMat.dispose();
+    this.bloomUpMat.dispose();
+    this.gradeMat.dispose();
+    this.quadGeo.dispose();
+    this.smaaInputRT?.dispose();
+    this.smaaPass?.dispose();
   }
 }

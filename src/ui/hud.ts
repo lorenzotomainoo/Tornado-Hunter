@@ -87,73 +87,104 @@ export function createHud() {
   let lastGearStr = '';
   let lastGustInt = -1;
   let lastMph: boolean | null = null;
+  let lastTachoMph: boolean | null = null;
+  let lastAlertMph: boolean | null = null;
   let lastTachoOn: boolean | null = null;
   let lastGustOn: boolean | null = null;
 
-  // Pre-rendered static dial face for the sleek minimal exterior HUD speedometer
-  function renderTacho(speedInt: number, maxSpd: number, unitName: string, rpmNorm: number, gearStr: string): void {
+  // Offscreen static dial face cache for the exterior HUD speedometer (rebuilt ONLY on km/h <-> mph change!)
+  const tachoBg = document.createElement('canvas');
+  tachoBg.width = 240;
+  tachoBg.height = 240;
+  const tbg = tachoBg.getContext('2d')!;
+  let tachoBgMph: boolean | null = null;
+
+  function rebuildTachoBg(mph: boolean): void {
+    tachoBgMph = mph;
+    const maxSpd = mph ? 100 : 160;
+    const unitName = mph ? 'MPH' : 'KM/H';
     const cx = 120, cy = 124, r = 94;
     const startA = Math.PI * 0.75;
     const sweepA = Math.PI * 1.5;
-    tg.clearRect(0, 0, 240, 240);
+
+    tbg.clearRect(0, 0, 240, 240);
 
     // Subtle dark glass dial ring
-    tg.fillStyle = 'rgba(23, 25, 27, 0.72)';
-    tg.beginPath();
-    tg.arc(cx, cy, 108, 0, TWO_PI);
-    tg.fill();
-    tg.strokeStyle = 'rgba(230, 225, 214, 0.14)';
-    tg.lineWidth = 2;
-    tg.stroke();
+    tbg.fillStyle = 'rgba(23, 25, 27, 0.72)';
+    tbg.beginPath();
+    tbg.arc(cx, cy, 108, 0, TWO_PI);
+    tbg.fill();
+    tbg.strokeStyle = 'rgba(230, 225, 214, 0.14)';
+    tbg.lineWidth = 2;
+    tbg.stroke();
+
+    // Background RPM track
+    tbg.strokeStyle = 'rgba(230, 225, 214, 0.10)';
+    tbg.lineWidth = 5;
+    tbg.lineCap = 'round';
+    tbg.beginPath();
+    tbg.arc(cx, cy, r + 6, startA, startA + sweepA);
+    tbg.stroke();
+
+    // Speedometer ticks & crisp numerals (0..160 km/h or 0..100 mph)
+    const majors = maxSpd / 20;
+    tbg.font = '500 14px system-ui, sans-serif';
+    tbg.textAlign = 'center';
+    tbg.textBaseline = 'middle';
+    for (let i = 0; i <= majors * 2; i++) {
+      const f = i / (majors * 2);
+      const a = startA + sweepA * f;
+      const major = i % 2 === 0;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      tbg.strokeStyle = major ? 'rgba(230, 225, 214, 0.85)' : 'rgba(230, 225, 214, 0.30)';
+      tbg.lineWidth = major ? 2.4 : 1.4;
+      tbg.beginPath();
+      tbg.moveTo(cx + ca * (major ? r - 14 : r - 8), cy + sa * (major ? r - 14 : r - 8));
+      tbg.lineTo(cx + ca * (r - 2), cy + sa * (r - 2));
+      tbg.stroke();
+
+      if (major) {
+        tbg.fillStyle = 'rgba(230, 225, 214, 0.78)';
+        tbg.fillText(String(Math.round(f * maxSpd)), cx + ca * (r - 28), cy + sa * (r - 28));
+      }
+    }
+
+    tbg.fillStyle = 'rgba(230, 225, 214, 0.60)';
+    tbg.font = '500 11px system-ui, sans-serif';
+    tbg.fillText(unitName, cx, cy + 66);
+  }
+
+  function renderTacho(speedInt: number, mph: boolean, rpmNorm: number, gearStr: string): void {
+    if (tachoBgMph !== mph) rebuildTachoBg(mph);
+    const maxSpd = mph ? 100 : 160;
+    const cx = 120, cy = 124, r = 94;
+    const startA = Math.PI * 0.75;
+    const sweepA = Math.PI * 1.5;
+
+    tg.clearRect(0, 0, 240, 240);
+    tg.drawImage(tachoBg, 0, 0);
 
     // Outer RPM accent bar (thin amber -> red arc)
     const rpmClamped = Math.max(0, Math.min(1, rpmNorm));
-    tg.strokeStyle = 'rgba(230, 225, 214, 0.10)';
-    tg.lineWidth = 5;
-    tg.lineCap = 'round';
-    tg.beginPath();
-    tg.arc(cx, cy, r + 6, startA, startA + sweepA);
-    tg.stroke();
-
     if (rpmClamped > 0.01) {
       tg.strokeStyle = rpmClamped > 0.84 ? '#ef4444' : '#e8a33d';
       tg.lineWidth = 5;
+      tg.lineCap = 'round';
       tg.beginPath();
       tg.arc(cx, cy, r + 6, startA, startA + sweepA * rpmClamped);
       tg.stroke();
     }
 
-    // Speedometer ticks & crisp numerals (0..160 km/h or 0..100 mph)
-    const majors = maxSpd / 20;
-    for (let i = 0; i <= majors * 2; i++) {
-      const f = i / (majors * 2);
-      const a = startA + sweepA * f;
-      const major = i % 2 === 0;
-      tg.strokeStyle = major ? 'rgba(230, 225, 214, 0.85)' : 'rgba(230, 225, 214, 0.30)';
-      tg.lineWidth = major ? 2.4 : 1.4;
-      tg.beginPath();
-      tg.moveTo(cx + Math.cos(a) * (major ? r - 14 : r - 8), cy + Math.sin(a) * (major ? r - 14 : r - 8));
-      tg.lineTo(cx + Math.cos(a) * (r - 2), cy + Math.sin(a) * (r - 2));
-      tg.stroke();
-
-      if (major) {
-        tg.fillStyle = 'rgba(230, 225, 214, 0.78)';
-        tg.font = '500 14px system-ui, sans-serif';
-        tg.textAlign = 'center';
-        tg.textBaseline = 'middle';
-        tg.fillText(String(Math.round(f * maxSpd)), cx + Math.cos(a) * (r - 28), cy + Math.sin(a) * (r - 28));
-      }
-    }
-
     // Sweeping amber-red needle
     const spdFrac = Math.max(0, Math.min(1, speedInt / maxSpd));
     const ang = startA + sweepA * spdFrac;
+    const ca = Math.cos(ang), sa = Math.sin(ang);
     tg.strokeStyle = '#ff453a';
     tg.lineWidth = 3.5;
     tg.lineCap = 'round';
     tg.beginPath();
-    tg.moveTo(cx - Math.cos(ang) * 14, cy - Math.sin(ang) * 14);
-    tg.lineTo(cx + Math.cos(ang) * (r - 12), cy + Math.sin(ang) * (r - 12));
+    tg.moveTo(cx - ca * 14, cy - sa * 14);
+    tg.lineTo(cx + ca * (r - 12), cy + sa * (r - 12));
     tg.stroke();
 
     tg.fillStyle = '#e6e1d6';
@@ -161,16 +192,12 @@ export function createHud() {
     tg.arc(cx, cy, 6, 0, TWO_PI);
     tg.fill();
 
-    // Digital speed + unit + live gear indicator
-    tg.fillStyle = '#e6e1d6';
-    tg.font = '600 30px ui-monospace, Consolas, system-ui, sans-serif';
+    // Digital speed + live gear indicator
     tg.textAlign = 'center';
     tg.textBaseline = 'middle';
+    tg.fillStyle = '#e6e1d6';
+    tg.font = '600 30px ui-monospace, Consolas, system-ui, sans-serif';
     tg.fillText(String(speedInt), cx, cy + 44);
-
-    tg.fillStyle = 'rgba(230, 225, 214, 0.60)';
-    tg.font = '500 11px system-ui, sans-serif';
-    tg.fillText(unitName.toUpperCase(), cx, cy + 66);
 
     tg.fillStyle = '#e8a33d';
     tg.font = '600 15px ui-monospace, Consolas, system-ui, sans-serif';
@@ -229,10 +256,11 @@ export function createHud() {
         lastAlertDistQ = -1;
       }
 
-      if (dirIdx !== lastAlertDir || distQ !== lastAlertDistQ || windQ !== lastAlertWindQ || unitChanged) {
+      if (dirIdx !== lastAlertDir || distQ !== lastAlertDistQ || windQ !== lastAlertWindQ || mph !== lastAlertMph) {
         lastAlertDir = dirIdx;
         lastAlertDistQ = distQ;
         lastAlertWindQ = windQ;
+        lastAlertMph = mph;
         const distStr = distQ >= 1000 ? `${(distQ / 1000).toFixed(1)} km` : `${distQ} m`;
         const dirStr = POINTS[dirIdx]!;
         alertData.textContent = alert.active
@@ -277,15 +305,18 @@ export function createHud() {
       lastTachoOn = tachoOn;
       tachoEl.classList.toggle('on', tachoOn);
     }
-    const speedInt = Math.round(absSpeed * unit);
-    const rpmNorm = engine ? engine.rpm : Math.min(0.95, 0.1 + (absSpeed % 10) * 0.08);
-    const rpmQ = Math.round(rpmNorm * 50);
-    const gearStr = speed < -0.5 ? 'R' : absSpeed < 0.35 ? 'P' : `D${engine?.gear ?? 1}`;
-    if (tachoOn && (speedInt !== lastSpeedInt || rpmQ !== lastRpmQ || gearStr !== lastGearStr || unitChanged)) {
-      lastSpeedInt = speedInt;
-      lastRpmQ = rpmQ;
-      lastGearStr = gearStr;
-      renderTacho(speedInt, mph ? 100 : 160, name, rpmNorm, gearStr);
+    if (tachoOn) {
+      const speedInt = Math.round(absSpeed * unit);
+      const rpmNorm = engine ? engine.rpm : Math.min(0.95, 0.1 + (absSpeed % 10) * 0.08);
+      const rpmQ = Math.round(rpmNorm * 50);
+      const gearStr = speed < -0.5 ? 'R' : absSpeed < 0.35 ? 'P' : `D${engine?.gear ?? 1}`;
+      if (speedInt !== lastSpeedInt || rpmQ !== lastRpmQ || gearStr !== lastGearStr || mph !== lastTachoMph) {
+        lastSpeedInt = speedInt;
+        lastRpmQ = rpmQ;
+        lastGearStr = gearStr;
+        lastTachoMph = mph;
+        renderTacho(speedInt, mph, rpmNorm, gearStr);
+      }
     }
 
     const gustOn = wind > 8;

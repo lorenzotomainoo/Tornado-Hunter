@@ -8,15 +8,8 @@ export interface PBRTextureSet {
 }
 
 type TextureKind = 'diff' | 'detail';
-interface ManagedTexture {
-  tex: THREE.Texture;
-  url: string | null;
-  kind: TextureKind;
-  uploadedSize: number;
-}
 
 const ALL_TEXTURES = new Map<THREE.Texture, TextureKind>();
-const MANAGED_TEXTURES: ManagedTexture[] = [];
 const PBR_CACHE = new Map<string, PBRTextureSet>();
 const GLTF_CACHE = new Map<string, Promise<GLTF | null>>();
 const gltfLoader = new GLTFLoader();
@@ -58,8 +51,8 @@ function downscaleIfNeeded(
   src: HTMLImageElement | ImageBitmap | HTMLCanvasElement,
   maxSize: number,
 ): HTMLImageElement | ImageBitmap | HTMLCanvasElement {
-  const w = src.width || 0;
-  const h = src.height || 0;
+  const w = (src instanceof HTMLImageElement ? src.naturalWidth : src.width) || src.width || 0;
+  const h = (src instanceof HTMLImageElement ? src.naturalHeight : src.height) || src.height || 0;
   if (w <= maxSize && h <= maxSize) return src;
   const scale = maxSize / Math.max(w, h);
   const nw = Math.max(4, Math.round(w * scale));
@@ -95,9 +88,7 @@ function seedTexture(hex: string, srgb: boolean, kind: TextureKind): THREE.Textu
   return t;
 }
 
-function loadInto(entry: ManagedTexture, track = false): void {
-  if (!entry.url) return;
-  const targetMax = targetSizeFor(entry.kind);
+function loadInto(tex: THREE.Texture, url: string, kind: TextureKind, track = false): void {
   let settled = false;
   const settle = () => {
     if (!track || settled) return;
@@ -108,22 +99,20 @@ function loadInto(entry: ManagedTexture, track = false): void {
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
-    const finalMax = targetSizeFor(entry.kind);
+    const finalMax = targetSizeFor(kind);
     const readyImg = downscaleIfNeeded(img, finalMax);
     // Dispose old immutable WebGL2 texStorage2D before changing dimensions (prevents GL_INVALID_VALUE overflow!)
-    entry.tex.dispose();
-    entry.tex.image = readyImg;
-    entry.uploadedSize = Math.max(readyImg.width || 0, readyImg.height || 0);
-    entry.tex.anisotropy = anisoFor(entry.kind);
-    entry.tex.needsUpdate = true;
+    tex.dispose();
+    tex.image = readyImg;
+    tex.anisotropy = anisoFor(kind);
+    tex.needsUpdate = true;
     settle();
   };
   img.onerror = () => {
     // Keep safe seeded fallback texture silently
     settle();
   };
-  entry.uploadedSize = targetMax;
-  img.src = entry.url;
+  img.src = url;
 }
 
 let initialBudgetLocked = false;
@@ -177,13 +166,9 @@ export function getPBRSet(name: 'asphalt' | 'mud' | 'soil' | 'grass' | 'wood' | 
   const arm = seedTexture('#d0c800', false, 'detail'); // R=AO(0.8), G=Rough(0.78), B=Metal(0)
 
   const base = `${import.meta.env.BASE_URL}assets/textures/${name}`;
-  const diffEntry: ManagedTexture = { tex: diff, url: `${base}/diff.jpg`, kind: 'diff', uploadedSize: 4 };
-  const norEntry: ManagedTexture = { tex: nor, url: `${base}/nor.jpg`, kind: 'detail', uploadedSize: 4 };
-  const armEntry: ManagedTexture = { tex: arm, url: `${base}/arm.jpg`, kind: 'detail', uploadedSize: 4 };
-  MANAGED_TEXTURES.push(diffEntry, norEntry, armEntry);
-  loadInto(diffEntry, true);
-  loadInto(norEntry, true);
-  loadInto(armEntry, true);
+  loadInto(diff, `${base}/diff.jpg`, 'diff', true);
+  loadInto(nor, `${base}/nor.jpg`, 'detail', true);
+  loadInto(arm, `${base}/arm.jpg`, 'detail', true);
 
   const set: PBRTextureSet = { diff, nor, arm };
   PBR_CACHE.set(name, set);
@@ -316,19 +301,26 @@ export function getTerrainPBRArray(): TerrainPBRArray {
 function registerGLTFTexture(tex: THREE.Texture | null | undefined, kind: TextureKind): void {
   if (!tex || ALL_TEXTURES.has(tex)) return;
   tex.anisotropy = anisoFor(kind);
+  // Ensure mipmapped trilinear filtering on GLB textures for crisp distant props & GPU L2 cache efficiency
+  if (!tex.generateMipmaps && tex.minFilter === THREE.LinearFilter) {
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+  }
   ALL_TEXTURES.set(tex, kind);
   const desired = targetSizeFor(kind);
-  let uploaded = 0;
   if (tex.image) {
-    const scaled = downscaleIfNeeded(tex.image, desired);
-    if (scaled !== tex.image) {
+    const prevImg = tex.image as HTMLImageElement | ImageBitmap | HTMLCanvasElement;
+    const scaled = downscaleIfNeeded(prevImg, desired);
+    if (scaled !== prevImg) {
       tex.dispose();
       tex.image = scaled;
       tex.needsUpdate = true;
+      // Immediately release decoded ImageBitmap GPU/CPU backing store when downscaled
+      if (typeof ImageBitmap !== 'undefined' && prevImg instanceof ImageBitmap) {
+        prevImg.close();
+      }
     }
-    uploaded = Math.max(tex.image.width || 0, tex.image.height || 0);
   }
-  MANAGED_TEXTURES.push({ tex, url: null, kind, uploadedSize: uploaded });
 }
 
 export function loadGLTFModel(url: string): Promise<GLTF | null> {
@@ -346,10 +338,21 @@ export function loadGLTFModel(url: string): Promise<GLTF | null> {
               mesh.receiveShadow = true;
               const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
               for (const m of mats) {
+                // Prevent KHR_materials_transmission from triggering Three.js's hidden 2x full-scene transmissionRenderTarget pass!
+                const pm = m as THREE.MeshPhysicalMaterial;
+                if (pm.isMeshPhysicalMaterial && pm.transmission > 0) {
+                  pm.transmission = 0;
+                  pm.transparent = true;
+                  pm.opacity = Math.max(0.62, pm.opacity || 0.72);
+                  pm.depthWrite = false;
+                }
                 const sm = m as THREE.MeshStandardMaterial;
                 registerGLTFTexture(sm.map, 'diff');
                 registerGLTFTexture(sm.normalMap, 'detail');
                 registerGLTFTexture(sm.roughnessMap, 'detail');
+                registerGLTFTexture(sm.metalnessMap, 'detail');
+                registerGLTFTexture(sm.aoMap, 'detail');
+                registerGLTFTexture(sm.emissiveMap, 'diff');
               }
             }
           });
@@ -434,12 +437,14 @@ export function createCarPaintMaps(): { normalMap: THREE.CanvasTexture; roughnes
 
   const normalMap = new THREE.CanvasTexture(nCanvas);
   normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.colorSpace = THREE.NoColorSpace;
   normalMap.repeat.set(5, 5);
   normalMap.anisotropy = anisoFor('detail');
   ALL_TEXTURES.set(normalMap, 'detail');
 
   const roughnessMap = new THREE.CanvasTexture(rCanvas);
   roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.colorSpace = THREE.NoColorSpace;
   roughnessMap.repeat.set(4, 4);
   roughnessMap.anisotropy = anisoFor('detail');
   ALL_TEXTURES.set(roughnessMap, 'detail');
@@ -585,6 +590,8 @@ export function getFoliageTexture(): THREE.CanvasTexture {
   }
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
   t.anisotropy = anisoFor('diff');
   ALL_TEXTURES.set(t, 'diff');
   sharedFoliageTex = t;

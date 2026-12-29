@@ -231,8 +231,9 @@ export class LightningSystem {
   }
 
   private updateBillboards(camera: THREE.Camera): void {
-    const camPos = camera.position;
     const segCount = this.segCount;
+    if (segCount === 0) return;
+    const camPos = camera.position;
     const corePos = this.corePos;
     const haloPos = this.haloPos;
 
@@ -340,6 +341,7 @@ export class LightningSystem {
   }
 
   public update(dt: number, camera: THREE.Camera, cell: THREE.Vector2, weather: Weather): void {
+    if (dt <= 0) return;
     if (this.active) {
       this.age += dt;
       if (this.age >= this.duration) {
@@ -358,7 +360,7 @@ export class LightningSystem {
       }
     }
 
-    if (dt > 0 && weather.storm > 0.42) {
+    if (weather.storm > 0.42) {
       const rate = 0.6 + weather.storm * 0.8;
       if ((this.waitBolt -= dt * rate) <= 0) {
         this.strike(cell, camera, weather);

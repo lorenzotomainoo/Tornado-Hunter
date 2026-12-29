@@ -8,7 +8,14 @@ const AUDIO_PARAM_INTERVAL = 0.033; // 30 Hz smooth continuous updates for crisp
 const HAIL_BURST_COOLDOWN = 0.045; // cap transient hail bursts (~22/s max) to keep Web Audio graph lightweight
 
 let shared:
-  | { ctx: AudioContext; out: GainNode; ambientOut: GainNode; tape: MediaStreamAudioDestinationNode; analyser?: AnalyserNode }
+  | {
+      ctx: AudioContext;
+      out: GainNode;
+      ambientOut: GainNode;
+      tape: MediaStreamAudioDestinationNode;
+      analyser?: AnalyserNode;
+      analyserBuf?: Float32Array<ArrayBuffer>;
+    }
   | undefined;
 let stormRawPromise: Promise<ArrayBuffer | null> | null = null;
 let windRawPromise: Promise<ArrayBuffer | null> | null = null;
@@ -44,8 +51,9 @@ export function getAudioOutputRms(): { state: string; outGain: number; rms: numb
     an.fftSize = 512;
     shared.out.connect(an);
     shared.analyser = an;
+    shared.analyserBuf = new Float32Array(an.fftSize);
   }
-  const buf = new Float32Array(shared.analyser.fftSize);
+  const buf = shared.analyserBuf!;
   shared.analyser.getFloatTimeDomainData(buf);
   let sum = 0;
   for (let i = 0; i < buf.length; i++) sum += buf[i]! * buf[i]!;
@@ -82,17 +90,17 @@ export function audio() {
 
 /** Pre-fetches the real storm, wind & pickup engine audio tracks during the loading screen so playback starts immediately. */
 export function preloadStormAudio(): Promise<unknown> {
-  if (!stormRawPromise) {
+  if (!stormDecodedBuffer && !stormRawPromise) {
     stormRawPromise = fetch(STORM_AUDIO_URL)
       .then((res) => (res.ok ? res.arrayBuffer() : null))
       .catch(() => null);
   }
-  if (!windRawPromise) {
+  if (!windDecodedBuffer && !windRawPromise) {
     windRawPromise = fetch(WIND_AUDIO_URL)
       .then((res) => (res.ok ? res.arrayBuffer() : null))
       .catch(() => null);
   }
-  if (!carRawPromise) {
+  if (!carAssets && !carRawPromise) {
     carRawPromise = fetch(CAR_AUDIO_URL)
       .then((res) => (res.ok ? res.arrayBuffer() : null))
       .catch(() => null);
@@ -622,6 +630,7 @@ export function createSound() {
       .then((decoded) => {
         if (!decoded) return;
         stormDecodedBuffer = buildSeamlessLoop(ctx, decoded, 13.0, 16.0, 2.0);
+        stormRawPromise = null; // release compressed MP3 ArrayBuffer after decoding
         startStormBuffer(stormDecodedBuffer);
       })
       .catch(() => { /* ignore */ });
@@ -635,6 +644,7 @@ export function createSound() {
       .then((decoded) => {
         if (!decoded) return;
         windDecodedBuffer = buildSeamlessLoop(ctx, decoded, 0.4, 0.6, 2.0);
+        windRawPromise = null; // release compressed OGG ArrayBuffer after decoding
         startWindBuffer(windDecodedBuffer);
       })
       .catch(() => { /* ignore */ });
@@ -648,6 +658,7 @@ export function createSound() {
       .then((decoded) => {
         if (!decoded) return;
         carAssets = buildCarEngineAssets(ctx, decoded);
+        carRawPromise = null; // release compressed MP3 ArrayBuffer after decoding
         startCarEngine(carAssets);
       })
       .catch(() => { /* ignore */ });
@@ -660,6 +671,8 @@ export function createSound() {
     const g = new GainNode(ctx, { gain: 0 });
     const panner = new StereoPannerNode(ctx, { pan });
     const t = ctx.currentTime;
+    // Anchor start at t so linearRampToValueAtTime fades in cleanly from 0 instead of clicking from t = 0
+    g.gain.setValueAtTime(0, t);
     g.gain.linearRampToValueAtTime(gain, t + length * 0.2);
     g.gain.linearRampToValueAtTime(0, t + length);
     src.connect(filter).connect(g).connect(panner).connect(ambient ? ambientOut : out);
@@ -936,7 +949,7 @@ export function createSound() {
       burst(s.cab ? 1800 : 3500, 0.28, 0.04, Math.random() * 2 - 1, true);
     }
     if (near > 0.6 && Math.random() < dt * 5) burst(150 + Math.random() * 500, near * 0.7, 0.25, s.twister!.pan, true);
-    if (s.cab && s.rain > 0.03 && (wiper -= dt) < 0) {
+    if (s.cab && (s.rain > 0.03 || s.hail > 0.03) && (wiper -= dt) < 0) {
       wiper = 0.8;
       burst(700, 0.12, 0.45, 0, false);
     }
@@ -954,6 +967,9 @@ export function createSound() {
     speechSynthesis.speak(u);
   }
 
+  // Pre-allocated telemetry object avoids 2 string + 2 object allocations per frame
+  const telemetryBuf = { gear: 1, rpm: 0.08, shifting: false };
+
   return {
     update,
     radio,
@@ -967,7 +983,10 @@ export function createSound() {
       return carTrackReady;
     },
     get engineTelemetry() {
-      return { gear: gear + 1, rpm: Number(rpm.toFixed(3)), shifting: shiftTimer > 0 };
+      telemetryBuf.gear = gear + 1;
+      telemetryBuf.rpm = Math.round(rpm * 1000) * 0.001;
+      telemetryBuf.shifting = shiftTimer > 0;
+      return telemetryBuf;
     },
   };
 }

@@ -73,21 +73,21 @@ export const QUALITY_PROFILES: readonly QualityProfile[] = [
     level: 1,
     id: 'medium',
     name: 'Medio',
-    pixelRatioMax: 1.15,
+    pixelRatioMax: 1.05,
     anisotropy: 2,
     textureMipBias: 0.4,
     maxTextureSize: 1024,
     maxDetailTextureSize: 512,
     shadowsEnabled: true,
     shadowMapSize: 1024,
-    shadowDistance: 56,
+    shadowDistance: 48,
     shadowRadius: 2,
     headlightShadows: false,
     wheatNearSpacing: 0.6,
     wheatFarSpacing: 2.5,
     wheatNearRadius: 34,
     wheatFarRadius: 128,
-    cloudScale: 0.38,
+    cloudScale: 0.35,
     cloudSteps: 28,
     tornadoSteps: 32,
     tornadoDebrisCount: 950,
@@ -105,102 +105,102 @@ export const QUALITY_PROFILES: readonly QualityProfile[] = [
     level: 2,
     id: 'high',
     name: 'Alto',
-    pixelRatioMax: 1.25,
+    pixelRatioMax: 1.15,
     anisotropy: 4,
     textureMipBias: 0.0,
     maxTextureSize: 1024,
     maxDetailTextureSize: 1024,
     shadowsEnabled: true,
     shadowMapSize: 2048,
-    shadowDistance: 64,
+    shadowDistance: 56,
     shadowRadius: 2.2,
     headlightShadows: false,
     wheatNearSpacing: 0.5,
     wheatFarSpacing: 2.1,
     wheatNearRadius: 40,
-    wheatFarRadius: 152,
-    cloudScale: 0.45,
-    cloudSteps: 36,
-    tornadoSteps: 40,
-    tornadoDebrisCount: 1600,
-    rainCount: 6200,
-    hailCount: 1250,
-    particleBudget: 760,
-    propDrawDistance: 350,
+    wheatFarRadius: 148,
+    cloudScale: 0.39,
+    cloudSteps: 34,
+    tornadoSteps: 38,
+    tornadoDebrisCount: 1500,
+    rainCount: 5800,
+    hailCount: 1150,
+    particleBudget: 720,
+    propDrawDistance: 340,
     propDensity: 0.85,
     postProcess: 'full',
     bloomEnabled: true,
     smaaEnabled: true,
-    iblUpdateInterval: 2.4,
+    iblUpdateInterval: 2.8,
   },
   {
     level: 3,
     id: 'ultra',
     name: 'Ultra',
-    pixelRatioMax: 1.4,
+    pixelRatioMax: 1.25,
     anisotropy: 8,
     textureMipBias: 0.0,
     maxTextureSize: 1024,
     maxDetailTextureSize: 1024,
     shadowsEnabled: true,
-    shadowMapSize: 4096,
-    shadowDistance: 72,
-    shadowRadius: 2.5,
+    shadowMapSize: 2048,
+    shadowDistance: 62,
+    shadowRadius: 2.4,
     headlightShadows: false,
-    wheatNearSpacing: 0.44,
-    wheatFarSpacing: 1.88,
-    wheatNearRadius: 44,
-    wheatFarRadius: 170,
-    cloudScale: 0.52,
-    cloudSteps: 44,
-    tornadoSteps: 48,
-    tornadoDebrisCount: 2400,
-    rainCount: 8200,
-    hailCount: 1650,
-    particleBudget: 1100,
-    propDrawDistance: 420,
+    wheatNearSpacing: 0.46,
+    wheatFarSpacing: 1.95,
+    wheatNearRadius: 42,
+    wheatFarRadius: 160,
+    cloudScale: 0.43,
+    cloudSteps: 40,
+    tornadoSteps: 42,
+    tornadoDebrisCount: 2000,
+    rainCount: 6800,
+    hailCount: 1350,
+    particleBudget: 950,
+    propDrawDistance: 400,
     propDensity: 1.0,
     postProcess: 'advanced',
     bloomEnabled: true,
     smaaEnabled: true,
-    iblUpdateInterval: 1.8,
+    iblUpdateInterval: 2.4,
   },
   {
     level: 4,
     id: 'cinematic',
     name: 'Cinematografico',
-    pixelRatioMax: 1.5,
+    pixelRatioMax: 1.35,
     anisotropy: 16,
     textureMipBias: -0.15,
     maxTextureSize: 1024,
     maxDetailTextureSize: 1024,
     shadowsEnabled: true,
-    shadowMapSize: 3072,
-    shadowDistance: 84,
-    shadowRadius: 2.8,
+    shadowMapSize: 2560,
+    shadowDistance: 70,
+    shadowRadius: 2.6,
     headlightShadows: false,
-    wheatNearSpacing: 0.39,
-    wheatFarSpacing: 1.7,
-    wheatNearRadius: 48,
-    wheatFarRadius: 185,
-    cloudScale: 0.58,
-    cloudSteps: 52,
-    tornadoSteps: 56,
-    tornadoDebrisCount: 3200,
-    rainCount: 10000,
-    hailCount: 2000,
-    particleBudget: 1450,
-    propDrawDistance: 480,
+    wheatNearSpacing: 0.43,
+    wheatFarSpacing: 1.8,
+    wheatNearRadius: 45,
+    wheatFarRadius: 172,
+    cloudScale: 0.48,
+    cloudSteps: 46,
+    tornadoSteps: 48,
+    tornadoDebrisCount: 2500,
+    rainCount: 7800,
+    hailCount: 1600,
+    particleBudget: 1200,
+    propDrawDistance: 450,
     propDensity: 1.0,
     postProcess: 'maximum',
     bloomEnabled: true,
     smaaEnabled: true,
-    iblUpdateInterval: 1.4,
+    iblUpdateInterval: 2.0,
   },
 ] as const;
 
-/** Per-tier total drawing-buffer pixel cap so 4K/HiDPI screens stay silky-smooth during volumetric storms. */
-const TIER_MAX_PIXELS = [1_850_000, 2_200_000, 2_800_000, 3_400_000, 4_150_000] as const;
+/** Per-tier total drawing-buffer pixel cap (aligned 1:1 with PostProcessingPipeline HDR RT ceilings for 75 FPS!). */
+const TIER_MAX_PIXELS = [1_166_400, 1_440_000, 2_073_600, 2_450_000, 2_822_400] as const;
 
 export function detectDeviceTier(renderer: THREE.WebGLRenderer): QualityLevel {
   const gl = renderer.getContext();
@@ -217,7 +217,7 @@ export function detectDeviceTier(renderer: THREE.WebGLRenderer): QualityLevel {
   }
 
   const lowGpu = /SwiftShader|llvmpipe|Intel\(R\) HD|Intel\(R\) UHD|Mali-G5|Adreno \(TM\) 5|Apple A1[0-2]/i.test(gpuName);
-  const highGpu = /RTX|RX 6|RX 7|RX 8|Radeon RX|GTX 16|GTX 108|M2|M3|M4|Apple GPU/i.test(gpuName);
+  const highGpu = /RTX|RX 6|RX 7|RX 8|RX 9|Radeon RX|GTX 16|GTX 10[78]|Arc [AB][57]|M2|M3|M4|Apple GPU/i.test(gpuName);
 
   if (isMobile || maxTex <= 2048) return 0;
   if (lowGpu || cores <= 4) return 1;
@@ -288,6 +288,7 @@ export class GraphicsQualityManager {
     const clamped = Math.max(0, Math.min(QUALITY_PROFILES.length - 1, Math.round(level))) as QualityLevel;
     if (clamped === this._level) return;
     this._level = clamped;
+    this.emaFrameMs = 15.0;
     this.lowTimer = 0;
     this.steadyTimer = 0;
     this.cooldown = 3.5;
@@ -316,7 +317,7 @@ export class GraphicsQualityManager {
     const area = Math.max(1, width * height);
     const maxPixels = TIER_MAX_PIXELS[this._level]!;
     if (area * dpr * dpr > maxPixels) {
-      dpr = Math.max(0.75, Math.sqrt(maxPixels / area));
+      dpr = Math.max(0.5, Math.sqrt(maxPixels / area));
     }
     dpr = Math.round(dpr * 100) / 100;
     if (Math.abs(this.renderer.getPixelRatio() - dpr) > 0.01) {
@@ -343,15 +344,15 @@ export class GraphicsQualityManager {
       return;
     }
 
-    // Downgrade quickly if sustained below ~40 FPS (25 ms)
-    if (this.emaFrameMs > 25.0 && this._level > 0) {
+    // Downgrade smoothly if sustained below ~47 FPS (21 ms)
+    if (this.emaFrameMs > 21.0 && this._level > 0) {
       this.lowTimer += realDt;
       this.steadyTimer = 0;
-      if (this.lowTimer > 2.0) {
+      if (this.lowTimer > 2.2) {
         this.setLevel(this._level - 1, false);
       }
-    } else if (this.emaFrameMs <= 17.6 && ms <= 20.0 && this._level < 3) {
-      // Upgrade smoothly when holding rock-solid 60 Hz VSync stability (no 60Hz deadlock!)
+    } else if (this.emaFrameMs <= 17.4 && ms <= 19.5 && this._level < 3) {
+      // Upgrade smoothly when holding rock-solid 60Hz/75Hz stability (with clean hysteresis below 21ms!)
       this.steadyTimer += realDt;
       this.lowTimer = 0;
       if (this.steadyTimer > 7.5) {

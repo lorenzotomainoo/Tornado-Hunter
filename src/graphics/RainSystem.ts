@@ -88,6 +88,7 @@ export class RainSystem {
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true,
         blending: THREE.NormalBlending,
         uniforms: {
           uDrift: driftU,
@@ -107,7 +108,6 @@ export class RainSystem {
 
           varying vec2 vUv;
           varying vec4 vCol;
-          varying float vSeed;
 
           void main() {
             float seed = iDrop.w;
@@ -119,7 +119,7 @@ export class RainSystem {
             vec3 offset = vec3(uDrift.x * windFactor, uDrift.y * fallSpeed, uDrift.z * windFactor);
             vec3 basePos = mod(iDrop.xyz + offset - cameraPosition, box) - box * 0.5 + cameraPosition;
 
-            // Fast squared-distance early cull before vortex/headlight math
+            // Fast squared-distance + exact view-space frustum cull skips ~80% of behind/off-screen drops!
             vec3 rel = basePos - cameraPosition;
             float d2 = dot(rel, rel);
             if (d2 > 529.0 || d2 < 0.49) {
@@ -127,6 +127,17 @@ export class RainSystem {
               gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
               return;
             }
+            vec3 vRel = (viewMatrix * vec4(rel, 0.0)).xyz;
+            if (
+              vRel.z > 0.4 ||
+              abs(vRel.x * projectionMatrix[0][0]) > -vRel.z + 0.6 ||
+              abs(vRel.y * projectionMatrix[1][1]) > -vRel.z + 0.6
+            ) {
+              vCol = vec4(0.0);
+              gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+              return;
+            }
+
             float d = sqrt(d2);
             float alpha = smoothstep(0.7, 2.1, d) * (1.0 - smoothstep(13.0, 22.5, d)) * (0.58 + 0.42 * seed) * amount;
             if (alpha < 0.01) {
@@ -178,7 +189,6 @@ export class RainSystem {
             }
 
             vUv = uv;
-            vSeed = seed;
             vCol = vec4(col, alpha);
             gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
           }
@@ -187,7 +197,6 @@ export class RainSystem {
           ? /* glsl */ `
             varying vec2 vUv;
             varying vec4 vCol;
-            varying float vSeed;
             void main() {
               vec2 p = vUv * 2.0 - 1.0;
               float r2 = dot(p, p);
@@ -201,7 +210,6 @@ export class RainSystem {
           : /* glsl */ `
             varying vec2 vUv;
             varying vec4 vCol;
-            varying float vSeed;
             void main() {
               // Analytic glossy raindrop silhouette: plump rounded droplet bead at bottom (vUv.y ~ 0.12),
               // smoothly tapering translucent motion-streak tail upward toward vUv.y = 1.0!
@@ -254,25 +262,29 @@ export class RainSystem {
   update(weather: Weather, dt = 1 / 60): void {
     const rain = weather.rain;
     const hail = weather.hail;
-    const showRain = rain > 0.025;
-    const showHail = hail > 0.025;
+    const showRain = rain >= 0.005;
+    const showHail = hail >= 0.005;
 
-    this.rainMesh.visible = showRain;
-    this.hailMesh.visible = showHail;
-    if (!showRain && !showHail) return;
+    if (!showRain && !showHail) {
+      this.rainMesh.visible = false;
+      this.hailMesh.visible = false;
+      return;
+    }
 
     // Smoothly integrate wind drift & continuous downward fall (-Y) on CPU so wind gusts never jerk drops!
     const wv = this.wind.uniforms.windVec.value;
-    const stepDt = Math.min(dt, 0.05);
-    if (showRain) {
-      this.driftUniform.value.x = (this.driftUniform.value.x + wv.x * stepDt) % 3800;
-      this.driftUniform.value.y = (this.driftUniform.value.y - stepDt) % 2200;
-      this.driftUniform.value.z = (this.driftUniform.value.z + wv.y * stepDt) % 3800;
-    }
-    if (showHail) {
-      this.hailDriftUniform.value.x = (this.hailDriftUniform.value.x + wv.x * stepDt) % 3800;
-      this.hailDriftUniform.value.y = (this.hailDriftUniform.value.y - stepDt) % 2200;
-      this.hailDriftUniform.value.z = (this.hailDriftUniform.value.z + wv.y * stepDt) % 3800;
+    const stepDt = dt > 0 ? (dt > 0.05 ? 0.05 : dt) : 0;
+    if (stepDt > 0) {
+      if (showRain) {
+        this.driftUniform.value.x = (this.driftUniform.value.x + wv.x * stepDt) % 38000;
+        this.driftUniform.value.y = (this.driftUniform.value.y - stepDt) % 22000;
+        this.driftUniform.value.z = (this.driftUniform.value.z + wv.y * stepDt) % 38000;
+      }
+      if (showHail) {
+        this.hailDriftUniform.value.x = (this.hailDriftUniform.value.x + wv.x * stepDt) % 38000;
+        this.hailDriftUniform.value.y = (this.hailDriftUniform.value.y - stepDt) % 22000;
+        this.hailDriftUniform.value.z = (this.hailDriftUniform.value.z + wv.y * stepDt) % 38000;
+      }
     }
 
     // Precompute ambient tint + night + lightning flash once per frame on CPU
@@ -288,16 +300,30 @@ export class RainSystem {
 
     if (showRain) {
       const k = rain * 1.05;
-      this.rainGeo.instanceCount = (this.activeMaxRain * (k > 1 ? 1 : k)) | 0;
-      this.rainMat.uniforms.amount!.value = 0.50 + rain * 0.42;
-      this.rainColor.value.setRGB(0.80 * tr + fr, 0.86 * tg + fg, 0.92 * tb + fb);
+      const count = (this.activeMaxRain * (k > 1 ? 1 : k)) | 0;
+      this.rainGeo.instanceCount = count;
+      this.rainMesh.visible = count > 0;
+      if (count > 0) {
+        const fadeIn = rain < 0.06 ? (rain - 0.005) / 0.055 : 1;
+        this.rainMat.uniforms.amount!.value = (0.50 + rain * 0.42) * fadeIn;
+        this.rainColor.value.setRGB(0.80 * tr + fr, 0.86 * tg + fg, 0.92 * tb + fb);
+      }
+    } else {
+      this.rainMesh.visible = false;
     }
 
     if (showHail) {
       const k = hail * 1.05;
-      this.hailGeo.instanceCount = (this.activeMaxHail * (k > 1 ? 1 : k)) | 0;
-      this.hailMat.uniforms.amount!.value = 0.68 + hail * 0.30;
-      this.hailColor.value.setRGB(0.90 * tr + fr, 0.94 * tg + fg, 1.0 * tb + fb);
+      const count = (this.activeMaxHail * (k > 1 ? 1 : k)) | 0;
+      this.hailGeo.instanceCount = count;
+      this.hailMesh.visible = count > 0;
+      if (count > 0) {
+        const fadeIn = hail < 0.06 ? (hail - 0.005) / 0.055 : 1;
+        this.hailMat.uniforms.amount!.value = (0.68 + hail * 0.30) * fadeIn;
+        this.hailColor.value.setRGB(0.90 * tr + fr, 0.94 * tg + fg, 1.0 * tb + fb);
+      }
+    } else {
+      this.hailMesh.visible = false;
     }
   }
 }

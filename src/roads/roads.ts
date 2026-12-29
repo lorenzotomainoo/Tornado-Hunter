@@ -157,7 +157,7 @@ export function createRoads(seed: number) {
       const type = isAsphalt(i) ? 0 : 1;
       const signed = (across - centre) * invHypot;
       const e = Math.abs(signed) - HALF[type];
-      if (type === 0 && e < 0.85 && exists(axis, i, along)) {
+      if (type === 0 && e < 2.4 && exists(axis, i, along)) {
         asphHits++;
       }
       const curEdge = type === 0 ? edge0 : edge1;
@@ -185,8 +185,8 @@ export function createRoads(seed: number) {
       const d = (nearest - 3) * (1 / 1.3);
       height -= 0.7 * Math.exp(-d * d); // ditch
     }
-    // Pause yellow centerline cleanly inside 4-way asphalt intersections
-    const finalSigned = asphHits >= 2 ? 99 : signed0;
+    // Pause yellow centerline cleanly before & inside 4-way asphalt intersections (199 sentinel -> rejected by gradient guard!)
+    const finalSigned = asphHits >= 2 ? 199 : signed0;
     if (out) {
       out.height = height;
       out.asphalt = edge0;

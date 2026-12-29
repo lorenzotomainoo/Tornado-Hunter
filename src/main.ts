@@ -21,6 +21,7 @@ import { createWheat } from './graphics/VegetationRenderer';
 import { createTruck } from './graphics/VehicleRenderer';
 import { createWeather } from './graphics/WeatherSystem';
 import { WindSystem } from './graphics/WindSystem';
+import { createWorldLife } from './graphics/WorldLife';
 import { createGlass } from './weather/glass';
 import { createCamcorder } from './film/camcorder';
 import { warmGalleryStorage } from './film/gallery';
@@ -129,6 +130,7 @@ async function start(): Promise<void> {
   const lightning = new LightningSystem(scene);
   const particles = new ParticleSystem(scene, weather);
   const props = new EnvironmentProps(scene, seed, roads, weather, wind);
+  const life = createWorldLife(scene);
   loader.setTarget(44, 'Pipeline grafica e post-processing…');
   loader.tick(0.05);
   await yieldFrame();
@@ -153,7 +155,19 @@ async function start(): Promise<void> {
   loader.setTarget(54, 'Preparazione strumenti e fotocamera…');
   loader.tick(0.05);
   await yieldFrame();
-  const film = createCamcorder(renderer, weather, tornado, say);
+  let suppressPointerLockPauseUntil = 0;
+  let menuRef: { readonly visible: boolean } | null = null;
+  let touchEnabled = () => false;
+  renderer.domElement.tabIndex = -1;
+  const film = createCamcorder(renderer, weather, tornado, say, (open, fromEscape) => {
+    suppressPointerLockPauseUntil = performance.now() + 600;
+    if (!open && !menuRef?.visible) {
+      renderer.domElement.focus({ preventScroll: true });
+      if (!fromEscape && !touchEnabled() && typeof renderer.domElement.requestPointerLock === 'function') {
+        Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => {});
+      }
+    }
+  });
   const glass = createGlass(weather);
 
   // Wire GraphicsQualityManager to EVERY graphical subsystem (deferred on switches so UI responds instantaneously!)
@@ -318,7 +332,7 @@ async function start(): Promise<void> {
   const touchMoveBuf = { throttle: 0, steer: 0 };
 
   // Keep menu hidden behind the loading screen until the world & assets finish loading
-  let suppressPointerLockPauseUntil = 0;
+  touchEnabled = () => touch.enabled;
   const menu = createMenu(
     (fromEscape = false) => {
       sound ??= createSound();
@@ -339,6 +353,21 @@ async function start(): Promise<void> {
     },
     true,
   );
+  menuRef = menu;
+
+  // Clicking the canvas re-locks Pointer Lock cleanly whenever no UI modal is open (even while viewfinder film.up is open!)
+  renderer.domElement.addEventListener('click', () => {
+    if (
+      !loader.active &&
+      !menu.visible &&
+      !film.gallery.open &&
+      !touch.enabled &&
+      !document.pointerLockElement &&
+      typeof renderer.domElement.requestPointerLock === 'function'
+    ) {
+      Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => {});
+    }
+  });
 
   // Start with clear open skies ("Sereno"); clouds gradually approach and storms/tornadoes develop randomly!
   weather.update(0);
@@ -368,7 +397,7 @@ async function start(): Promise<void> {
       }
       if (film.gallery.open) {
         e.preventDefault();
-        film.gallery.toggle();
+        film.gallery.toggle(true);
         return;
       }
       if (menu.visible) {
@@ -520,7 +549,7 @@ async function start(): Promise<void> {
       } else {
         if (now + 0.6 < nextRenderMs) return;
         nextRenderMs += MIN_FRAME_MS;
-        if (nextRenderMs < now - MIN_FRAME_MS) nextRenderMs = now;
+        if (nextRenderMs < now - MIN_FRAME_MS) nextRenderMs = now + MIN_FRAME_MS;
       }
     } else {
       nextRenderMs = 0;
@@ -561,6 +590,7 @@ async function start(): Promise<void> {
       const shiftZ = physics.position.z - local.z;
       physics.shift(shiftX, shiftZ);
       rig.shift(shiftX, shiftZ);
+      film.shift(shiftX, shiftZ);
       particles.shift(shiftX, shiftZ);
     }
 
@@ -598,8 +628,9 @@ async function start(): Promise<void> {
     }
     weather.setTornadoProximity(tornadoProx);
 
-    // Update vehicle, headlights, wipers, dashboard speedometer, camera rig & camcorder
-    truck.update(physics, dt, weather, wind, inputBuf, sound?.engineTelemetry ?? null);
+    // Update vehicle, headlights, wipers, dashboard speedometer (cab-only GPU upload!), camera rig & camcorder
+    const cab = film.up ? film.view === 'cab' : rig.view === 'cab';
+    truck.update(physics, dt, weather, wind, inputBuf, sound?.engineTelemetry ?? null, cab);
     const gust = tornado.wind(physics.position.x, physics.position.z, gustTmp);
     const windSpeed = Math.hypot(gust.x, gust.z) + wind.ambientSpeed;
 
@@ -608,27 +639,33 @@ async function start(): Promise<void> {
     motionCtx.windSpeed = windSpeed;
     motionCtx.tornadoProximity = tornadoProx;
 
-    rig.update(truck.root, dt, groundAt, motionCtx);
+    // Skip chase/cab rig update while camcorder viewfinder owns the camera (fixes optical zoom drift & saves groundAt + projection matrix!)
+    if (!film.up) {
+      rig.update(truck.root, dt, groundAt, motionCtx);
+    }
     touchMoveBuf.throttle = uiSuspended ? 0 : touch.throttle;
     touchMoveBuf.steer = uiSuspended ? 0 : touch.steer;
     film.update(camera, truck.root, keys, dt, groundAt, touchMoveBuf);
+    life.update(dt, camera, world.origin, physics.position.y, weather.night, weather.rain);
 
     // Stream terrain chunks gently (2/frame during loading so compositor wind stays fluid!), props & Rapier3D colliders
     world.update(wx, wz, loader.active ? 2 : 1);
     props.update(dt, wx, wz, world.origin);
     physics.syncPropColliders(props.colliders, props.collidersVersion);
 
-    // Stamp tire tracks / flattened wheat & sunflowers only when truck actually moved >= 15 cm
+    // Stamp tire tracks / flattened wheat & sunflowers only when grounded and moved >= 30 cm (< 0.6 texel -> identical continuous track, 2x less CPU!)
     const trailDx = wx - lastTrailX;
     const trailDz = wz - lastTrailZ;
-    if (Number.isNaN(trailDx) || trailDx * trailDx + trailDz * trailDz >= 0.0225) {
+    if (Number.isNaN(trailDx) || trailDx * trailDx + trailDz * trailDz >= 0.09) {
       lastTrailX = wx;
       lastTrailZ = wz;
       wheat.trail.recentre(wx, wz);
-      for (let zi = 0; zi < WHEEL_OFF_Z.length; zi++) {
-        for (let xi = 0; xi < WHEEL_OFF_X.length; xi++) {
-          point.set(WHEEL_OFF_X[xi]!, 0, WHEEL_OFF_Z[zi]!).applyQuaternion(physics.rotation);
-          wheat.trail.stamp(wx + point.x, wz + point.z, 0.72);
+      if (physics.state.grounded) {
+        for (let zi = 0; zi < WHEEL_OFF_Z.length; zi++) {
+          for (let xi = 0; xi < WHEEL_OFF_X.length; xi++) {
+            point.set(WHEEL_OFF_X[xi]!, 0, WHEEL_OFF_Z[zi]!).applyQuaternion(physics.rotation);
+            wheat.trail.stamp(wx + point.x, wz + point.z, 0.72);
+          }
         }
       }
       wheat.trail.flush();
@@ -692,7 +729,6 @@ async function start(): Promise<void> {
       alertBuf.bearing = bearing;
     }
 
-    const cab = film.up ? film.view === 'cab' : rig.view === 'cab';
     if (sound) {
       const spd = physics.state.speed;
       const rawTh = inputBuf.throttle;

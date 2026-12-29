@@ -17,8 +17,8 @@ const CACHE_MASK = CACHE_SIDE - 1;
 const CACHE_SIZE = CACHE_SIDE * CACHE_SIDE;
 const CACHE_EMPTY = 0x7fffffff;
 
-// Spatial hash cell size for fast local prop collider queries
-const PROP_GRID_CELL = 64;
+// Spatial hash cell size for fast local prop collider queries (96m ensures 3x3 covers >= 96m > 86m enter radius in all directions!)
+const PROP_GRID_CELL = 96;
 const PROP_ENTER_DIST_SQ = 86 * 86;
 const PROP_EXIT_DIST_SQ = 92 * 92; // slight hysteresis prevents border collider churn
 const PROP_MOVE_THRESH_SQ = 26 * 26;
@@ -171,7 +171,16 @@ export function createPhysics(
     body.setRotation(tmpQuat, true);
     body.setLinvel(ZERO_VEC3, true);
     body.setAngvel(ZERO_VEC3, true);
-    read(); prevPos.copy(curPos); prevRot.copy(curRot);
+    body.resetForces(true);
+    body.resetTorques(true);
+    inVortex = false;
+    accumulator = 0;
+    steer = 0;
+    state.steer = 0;
+    state.speed = 0;
+    read();
+    prevPos.copy(curPos); prevRot.copy(curRot);
+    position.copy(curPos); rotation.copy(curRot);
     updateGround();
   }
 
@@ -335,6 +344,7 @@ export function createPhysics(
   }
 
   function update(dt: number, input: Input): void {
+    if (dt <= 0) return;
     accumulator = Math.min(accumulator + dt, STEP * 4);
     while (accumulator >= STEP) { step(input); accumulator -= STEP; }
     const a = accumulator / STEP;
@@ -439,7 +449,7 @@ export function createPhysics(
       activeIndices.length = write;
     }
 
-    // Query only the 3x3 = 9 local 64m grid cells around the vehicle (covers +/-96m, encompasses 86m radius)
+    // Query only the 3x3 = 9 local 96m grid cells around the vehicle (covers >= 96m in every direction, 100% enclosing 86m radius)
     const ox = origin.x;
     const oz = origin.z;
     const invCell = 1 / PROP_GRID_CELL;

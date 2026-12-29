@@ -310,19 +310,19 @@ export function buildHayBaleAssets(wrapFog: (m: THREE.MeshStandardMaterial) => T
   const yOffset = -flatBottomY;
 
   const profile: THREE.Vector2[] = [];
-  for (let i = 0; i <= 4; i++) profile.push(new THREE.Vector2((i / 4) * flatCapR, -halfLen));
-  for (let i = 1; i <= 3; i++) {
-    const a = -Math.PI * 0.5 + (i / 3) * (Math.PI * 0.5);
+  for (let i = 0; i <= 2; i++) profile.push(new THREE.Vector2((i / 2) * flatCapR, -halfLen));
+  for (let i = 1; i <= 2; i++) {
+    const a = -Math.PI * 0.5 + (i / 2) * (Math.PI * 0.5);
     profile.push(new THREE.Vector2(flatCapR + Math.cos(a) * bevelR, -flatBarrelHalf + Math.sin(a) * bevelR));
   }
-  for (let i = 1; i < 8; i++) profile.push(new THREE.Vector2(radius, THREE.MathUtils.lerp(-flatBarrelHalf, flatBarrelHalf, i / 8)));
-  for (let i = 0; i <= 3; i++) {
-    const a = (i / 3) * (Math.PI * 0.5);
+  for (let i = 1; i < 6; i++) profile.push(new THREE.Vector2(radius, THREE.MathUtils.lerp(-flatBarrelHalf, flatBarrelHalf, i / 6)));
+  for (let i = 0; i <= 2; i++) {
+    const a = (i / 2) * (Math.PI * 0.5);
     profile.push(new THREE.Vector2(flatCapR + Math.cos(a) * bevelR, flatBarrelHalf + Math.sin(a) * bevelR));
   }
-  for (let i = 3; i >= 0; i--) profile.push(new THREE.Vector2((i / 4) * flatCapR, halfLen));
+  for (let i = 1; i >= 0; i--) profile.push(new THREE.Vector2((i / 2) * flatCapR, halfLen));
 
-  const coreGeo = new THREE.LatheGeometry(profile, 18);
+  const coreGeo = new THREE.LatheGeometry(profile, 14);
   coreGeo.rotateZ(-Math.PI / 2);
 
   const twineXs = [-0.44, -0.22, 0.0, 0.22, 0.44];
@@ -391,8 +391,8 @@ export function buildHayBaleAssets(wrapFog: (m: THREE.MeshStandardMaterial) => T
   for (let idx = 0; idx < twineXs.length; idx++) {
     const tx = twineXs[idx]!;
     const pts: THREE.Vector3[] = [];
-    for (let s = 0; s < 20; s++) {
-      const a = (s / 20) * Math.PI * 2;
+    for (let s = 0; s < 14; s++) {
+      const a = (s / 14) * Math.PI * 2;
       const rL = radius - 0.005 + fbm3D(tx * 1.4, Math.cos(a) * radius * 1.4, Math.sin(a) * radius * 1.4) * 0.014;
       let py = Math.cos(a) * rL;
       let pz = Math.sin(a) * rL;
@@ -404,14 +404,14 @@ export function buildHayBaleAssets(wrapFog: (m: THREE.MeshStandardMaterial) => T
       }
       pts.push(new THREE.Vector3(tx, py + yOffset, pz));
     }
-    roundTwines.push(bakeGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 16, 0.006, 3, true), 0, 0, 0));
+    roundTwines.push(bakeGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 12, 0.006, 3, true), 0, 0, 0));
   }
 
   // Protruding 3D straw tufts baked into 1 merged geometry for InstancedMesh!
   const roundTufts: THREE.BufferGeometry[] = [];
   const tRand = createPRNG(7741);
   const up = new THREE.Vector3(0, 1, 0), nDir = new THREE.Vector3(), tQ = new THREE.Quaternion(), tE = new THREE.Euler();
-  for (let i = 0; i < 36; i++) {
+  for (let i = 0; i < 28; i++) {
     const zone = tRand();
     let px = 0, py = 0, pz = 0;
     if (zone < 0.48) {
@@ -438,7 +438,7 @@ export function buildHayBaleAssets(wrapFog: (m: THREE.MeshStandardMaterial) => T
 
   // --- RECTANGULAR BALE (1.12m x 0.54m x 0.46m, flake seams, 2 twine rings, 3D straw tufts) ---
   const rw = 1.12, rh = 0.54, rd = 0.46;
-  const rGeo = new RoundedBoxGeometry(rw, rh, rd, 3, 0.085);
+  const rGeo = new RoundedBoxGeometry(rw, rh, rd, 2, 0.085);
   const rPos = rGeo.getAttribute('position');
   const rUv = rGeo.getAttribute('uv');
   const rCols = new Float32Array(rPos.count * 3);
@@ -468,18 +468,18 @@ export function buildHayBaleAssets(wrapFog: (m: THREE.MeshStandardMaterial) => T
   for (const tx of rTwines) {
     const hw = rh * 0.5 - 0.016, hd = rd * 0.5 - 0.016;
     const pts: THREE.Vector3[] = [];
-    for (let s = 0; s < 18; s++) {
-      const a = (s / 18) * Math.PI * 2;
+    for (let s = 0; s < 14; s++) {
+      const a = (s / 14) * Math.PI * 2;
       const py = Math.sign(Math.sin(a)) * Math.pow(Math.abs(Math.sin(a)), 0.38) * hw;
       const pz = Math.sign(Math.cos(a)) * Math.pow(Math.abs(Math.cos(a)), 0.38) * hd;
       pts.push(new THREE.Vector3(tx, py + rh * 0.5 - 0.012, pz));
     }
-    rectTwineGeos.push(bakeGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 14, 0.0055, 3, true), 0, 0, 0));
+    rectTwineGeos.push(bakeGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 12, 0.0055, 3, true), 0, 0, 0));
   }
 
   const rectTufts: THREE.BufferGeometry[] = [];
   const rRand = createPRNG(6031);
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 18; i++) {
     const px = (rRand() - 0.5) * (rw * 0.94);
     const face = Math.floor(rRand() * 3);
     const py = face === 0 ? rh - 0.02 : 0.1 + rRand() * (rh - 0.15);
@@ -782,14 +782,6 @@ export function buildOakTreeAssets(
       vertexColors: true,
     }),
   );
-  const innerCanopyMat = wrapWindCanopy(
-    new THREE.MeshStandardMaterial({
-      name: 'oakInner',
-      color: 0x223b16,
-      roughness: 0.92,
-      metalness: 0.0,
-    }),
-  );
   const foliageMat = wrapWindCanopy(
     new THREE.MeshStandardMaterial({
       name: 'oakFoliage',
@@ -803,22 +795,11 @@ export function buildOakTreeAssets(
   );
 
   const clusterProto = createCurvedOakClusterGeo();
-  const baseIco = new THREE.IcosahedronGeometry(1, 0);
-  const icoPos = baseIco.getAttribute('position');
-  for (let i = 0; i < icoPos.count; i++) {
-    const vx = icoPos.getX(i), vy = icoPos.getY(i), vz = icoPos.getZ(i);
-    const bump = 0.86 + 0.16 * Math.sin(vx * 5 + vy * 4) * Math.cos(vz * 5);
-    icoPos.setXYZ(i, vx * bump, vy * bump * 0.82, vz * bump);
-  }
-  const icoProto = baseIco.index ? baseIco.toNonIndexed() : baseIco.clone();
-  baseIco.dispose();
-  icoProto.computeVertexNormals();
 
   const buildVariant = (preset: 'quercia' | 'meadow', seed: number) => {
     const rand = createPRNG(seed);
     const isQ = preset === 'quercia';
     const woodGeos: THREE.BufferGeometry[] = [];
-    const coreGeos: THREE.BufferGeometry[] = [];
     const foliageGeos: THREE.BufferGeometry[] = [];
 
     const trunkH = isQ ? 3.55 : 3.35;
@@ -837,8 +818,8 @@ export function buildOakTreeAssets(
         ],
         trunkBaseR,
         trunkTopR,
-        10,
-        8,
+        7,
+        7,
         true,
       ),
     );
@@ -856,8 +837,8 @@ export function buildOakTreeAssets(
           ],
           trunkBaseR * 0.34,
           0.04,
+          3,
           4,
-          5,
           false,
         ),
       );
@@ -884,19 +865,19 @@ export function buildOakTreeAssets(
       const end = start.clone().addScaledVector(d, len).add(new THREE.Vector3(0, lift * 0.8, 0));
 
       const rNext = radius * 0.64;
-      woodGeos.push(buildTaperedBranch([start, m1, m2, end], radius, rNext, depth === 0 ? 5 : 3, depth === 0 ? 5 : 4, false));
+      woodGeos.push(buildTaperedBranch([start, m1, m2, end], radius, rNext, depth === 0 ? 4 : 2, depth === 0 ? 5 : 4, false));
 
       if (depth >= 1) {
-        const lobeR = isQ ? 1.35 + rand() * 0.45 : 1.25 + rand() * 0.40;
-        const cR = lobeR * (isQ ? 0.58 : 0.46);
-        coreGeos.push(bakeGeo(icoProto, end.x, end.y, end.z, 0, 0, 0, cR, cR, cR, false));
+        const lobeR = isQ ? 1.38 + rand() * 0.44 : 1.28 + rand() * 0.40;
 
-        // Volumetric oak-leaf sprig clusters around each limb tip (lean overdraw, full lush crown!)
-        const count = isQ ? 7 : 6;
+        // Dense, natural volumetric oak-leaf sprig clusters (NO faceted core balls!)
+        // Inner clusters are softly darkened via vertex colors for authentic canopy depth & self-occlusion
+        const count = isQ ? 9 : 8;
         for (let c = 0; c < count; c++) {
           const theta = rand() * Math.PI * 2;
           const phi = Math.acos(2 * rand() - 1);
-          const dist = lobeR * (0.38 + 0.65 * Math.cbrt(rand()));
+          const radialFrac = c < 2 ? 0.12 + 0.24 * rand() : 0.36 + 0.66 * Math.cbrt(rand());
+          const dist = lobeR * radialFrac;
           const off = new THREE.Vector3(Math.sin(phi) * Math.cos(theta) * dist, Math.cos(phi) * dist * 0.84, Math.sin(phi) * Math.sin(theta) * dist);
           const cPos = end.clone().add(off);
           const out = off.clone().normalize();
@@ -907,8 +888,9 @@ export function buildOakTreeAssets(
           _e.setFromQuaternion(qRot);
 
           const heightTint = THREE.MathUtils.clamp((cPos.y - 2.0) / 7.5, 0, 1);
-          tmpCol.copy(leafTints[Math.floor(rand() * 4)]!).multiplyScalar(0.84 + heightTint * 0.28 + (rand() - 0.5) * 0.1);
-          const sc = (1.02 + rand() * 0.50) * (isQ ? 1.12 : 1.04);
+          const innerAO = c < 2 ? 0.66 : 0.86 + radialFrac * 0.12;
+          tmpCol.copy(leafTints[Math.floor(rand() * 4)]!).multiplyScalar(innerAO * (0.86 + heightTint * 0.26 + (rand() - 0.5) * 0.08));
+          const sc = (c < 2 ? 1.18 + rand() * 0.34 : 1.04 + rand() * 0.48) * (isQ ? 1.14 : 1.06);
           foliageGeos.push(bakeGeo(clusterProto, cPos.x, cPos.y, cPos.z, _e.x, _e.y, _e.z, sc, sc, sc, false, tmpCol));
         }
         return;
@@ -959,7 +941,6 @@ export function buildOakTreeAssets(
 
     return {
       woodGeo: mergeSafe(woodGeos),
-      coreGeo: mergeSafe(coreGeos),
       foliageGeo: mergeSafe(foliageGeos),
       trunkRadius: trunkBaseR * 0.92,
     };
@@ -968,9 +949,8 @@ export function buildOakTreeAssets(
   const quercia = buildVariant('quercia', 4401);
   const meadow = buildVariant('meadow', 8821);
   clusterProto.dispose();
-  icoProto.dispose();
 
-  return { barkMat, innerCanopyMat, foliageMat, quercia, meadow };
+  return { barkMat, foliageMat, quercia, meadow };
 }
 
 // =====================================================================
@@ -1079,22 +1059,23 @@ export function buildFenceAssets(wrapFog: (m: THREE.MeshStandardMaterial) => THR
   const woodParts: THREE.BufferGeometry[] = [];
   const steelParts: THREE.BufferGeometry[] = [];
 
-  // Left & Right sculpted ranch posts (chamfered segments=1 shaft + groove + pyramid cap)
+  // Left & Right sculpted ranch posts (lean timber shaft + drip groove + pyramid cap)
   for (const px of [-span * 0.5, span * 0.5]) {
     woodParts.push(
-      bakeGeo(new RoundedBoxGeometry(postW, shaftH, postW, 1, 0.016), px, shaftH * 0.5 - 0.04, 0),
+      bakeGeo(new THREE.BoxGeometry(postW, shaftH, postW), px, shaftH * 0.5 - 0.04, 0),
       bakeGeo(new THREE.BoxGeometry(postW * 0.88, grooveH + 0.008, postW * 0.88), px, shaftH + grooveH * 0.5 - 0.04, 0),
       bakeGeo(new THREE.CylinderGeometry(postW * 0.15 * Math.SQRT2, postW * 0.51 * Math.SQRT2, capH, 4, 1), px, shaftH + grooveH + capH * 0.5 - 0.042, 0, 0, Math.PI * 0.25, 0),
     );
   }
 
-  // 3 Bowed sculpted horizontal rails + lean 3D carriage bolts & square washers
+  // 3 Bowed sculpted horizontal rails + ultra-lean 3D carriage bolts & flat washers
   const railHeights = [0.38, 0.78, 1.18];
-  const washerProto = new THREE.BoxGeometry(0.028, 0.028, 0.006);
-  const boltProto = new THREE.OctahedronGeometry(0.011, 0);
+  const washerProto = new THREE.PlaneGeometry(0.028, 0.028);
+  const boltProto = new THREE.ConeGeometry(0.011, 0.008, 4, 1, true);
+  boltProto.rotateX(Math.PI * 0.5);
   for (let r = 0; r < railHeights.length; r++) {
     const ry = railHeights[r]!;
-    const railGeo = new THREE.BoxGeometry(span + 0.08, 0.145, 0.042, 4, 1, 1);
+    const railGeo = new THREE.BoxGeometry(span + 0.08, 0.145, 0.042, 3, 1, 1);
     const rp = railGeo.getAttribute('position');
     const bowY = r === 1 ? -0.007 : 0.010;
     for (let i = 0; i < rp.count; i++) {
@@ -1107,8 +1088,8 @@ export function buildFenceAssets(wrapFog: (m: THREE.MeshStandardMaterial) => THR
     for (const bx of [-span * 0.5, span * 0.5]) {
       for (const oy of [-0.036, 0.036]) {
         steelParts.push(
-          bakeGeo(washerProto, bx, ry + oy, postW * 0.5 + 0.045, 0, 0, 0, 1, 1, 1, false),
-          bakeGeo(boltProto, bx, ry + oy, postW * 0.5 + 0.049, 0, 0, 0, 1, 1, 0.65, false),
+          bakeGeo(washerProto, bx, ry + oy, postW * 0.5 + 0.044, 0, 0, 0, 1, 1, 1, false),
+          bakeGeo(boltProto, bx, ry + oy, postW * 0.5 + 0.048, 0, 0, 0, 1, 1, 1, false),
         );
       }
     }
@@ -1436,29 +1417,29 @@ export function buildFarmsteadAssets(wrapFog: (m: THREE.MeshStandardMaterial) =>
   }
   pushWhite(new THREE.BoxGeometry(0.16, 0.18, shedL + 0.1), bx - barnW * 0.5 - shedW + 0.14, 2.48, shedZ);
   push(galvMat, new THREE.BoxGeometry(shedW + 0.38, 0.09, shedL + 0.42), shedX - 0.08, 2.86, shedZ, 0, 0, 0.33);
-  pushHay(new RoundedBoxGeometry(1.15, 0.62, 1.25, 1, 0.06), shedX + 0.15, 0.47, bz - 1.5);
-  pushHay(new RoundedBoxGeometry(1.15, 0.62, 1.25, 1, 0.06), shedX + 0.15, 1.08, bz - 1.5);
+  pushHay(new THREE.BoxGeometry(1.15, 0.62, 1.25), shedX + 0.15, 0.47, bz - 1.5);
+  pushHay(new THREE.BoxGeometry(1.15, 0.62, 1.25), shedX + 0.15, 1.08, bz - 1.5);
 
   // --- GALVANIZED GRAIN SILO (sx = 2.95, sz = -1.25) ---
   const sx = 2.95, sz = -1.25, siloR = 1.48, siloH = 7.45, siloBaseH = 0.48;
   const domeY = siloBaseH + siloH;
-  push(stoneMat, new THREE.CylinderGeometry(siloR + 0.16, siloR + 0.22, siloBaseH + 0.15, 18), sx, siloBaseH * 0.5 - 0.07, sz);
-  push(galvMat, new THREE.CylinderGeometry(siloR, siloR, siloH, 20, 1), sx, siloBaseH + siloH * 0.5, sz);
+  push(stoneMat, new THREE.CylinderGeometry(siloR + 0.16, siloR + 0.22, siloBaseH + 0.15, 14), sx, siloBaseH * 0.5 - 0.07, sz);
+  push(galvMat, new THREE.CylinderGeometry(siloR, siloR, siloH, 16, 1), sx, siloBaseH + siloH * 0.5, sz);
   for (let ry = siloBaseH + 0.9; ry < domeY; ry += 1.05) {
-    push(galvMat, new THREE.TorusGeometry(siloR + 0.015, 0.022, 4, 20), sx, ry, sz, Math.PI * 0.5);
+    push(galvMat, new THREE.TorusGeometry(siloR + 0.015, 0.022, 3, 14), sx, ry, sz, Math.PI * 0.5);
   }
   for (let dy = siloBaseH + 0.7; dy < domeY - 0.5; dy += 1.05) {
     push(ironMat, new THREE.BoxGeometry(0.56, 0.68, 0.10), sx, dy, sz + siloR + 0.02);
   }
-  push(galvMat, new THREE.SphereGeometry(siloR + 0.03, 18, 8, 0, Math.PI * 2, 0, Math.PI * 0.48), sx, domeY, sz, 0, 0, 0, 1, 0.86, 1);
+  push(galvMat, new THREE.SphereGeometry(siloR + 0.03, 14, 6, 0, Math.PI * 2, 0, Math.PI * 0.48), sx, domeY, sz, 0, 0, 0, 1, 0.86, 1);
   const apexY = domeY + siloR * 0.86;
-  push(galvMat, new THREE.CylinderGeometry(0.24, 0.28, 0.26, 10), sx, apexY + 0.08, sz);
-  push(galvMat, new THREE.ConeGeometry(0.36, 0.18, 10), sx, apexY + 0.26, sz);
+  push(galvMat, new THREE.CylinderGeometry(0.24, 0.28, 0.26, 8), sx, apexY + 0.08, sz);
+  push(galvMat, new THREE.ConeGeometry(0.36, 0.18, 8), sx, apexY + 0.26, sz);
   // External safety-cage ladder
   const ladX = sx + siloR + 0.22;
   for (const lz of [-0.18, 0.18]) push(ironMat, new THREE.BoxGeometry(0.034, domeY, 0.034), ladX, domeY * 0.5 + 0.2, sz + lz);
   for (let py = 0.7; py <= domeY; py += 0.46) push(ironMat, new THREE.BoxGeometry(0.022, 0.022, 0.36), ladX, py, sz);
-  for (let cy = 2.4; cy <= domeY; cy += 1.05) push(ironMat, new THREE.TorusGeometry(0.34, 0.015, 4, 10, Math.PI * 1.35), ladX + 0.24, cy, sz, Math.PI * 0.5, 0, -Math.PI * 0.675);
+  for (let cy = 2.4; cy <= domeY; cy += 1.05) push(ironMat, new THREE.TorusGeometry(0.34, 0.015, 3, 7, Math.PI * 1.35), ladX + 0.24, cy, sz, Math.PI * 0.5, 0, -Math.PI * 0.675);
   // Curved blower pipe
   const pipePts = [
     new THREE.Vector3(sx - siloR - 0.24, 0.45, sz + 0.32),
@@ -1466,7 +1447,7 @@ export function buildFarmsteadAssets(wrapFog: (m: THREE.MeshStandardMaterial) =>
     new THREE.Vector3(sx - siloR * 0.72, domeY + 0.72, sz + 0.22),
     new THREE.Vector3(sx - 0.22, apexY + 0.14, sz + 0.06),
   ];
-  push(galvMat, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pipePts), 12, 0.085, 6, false), 0, 0, 0);
+  push(galvMat, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pipePts), 8, 0.085, 5, false), 0, 0, 0);
 
   // Barn-to-Silo Red Connector Tunnel
   push(stoneMat, new THREE.BoxGeometry(1.55, 0.42, 1.85), 1.48, 0.15, -1.25);
@@ -1508,15 +1489,15 @@ export function buildFarmsteadAssets(wrapFog: (m: THREE.MeshStandardMaterial) =>
   pushWhite(new THREE.BoxGeometry(0.03, 0.10, 0.78), tx, headY + 0.34, tz, 0, hyaw, 0);
 
   // Galvanized water trough + milk cans
-  push(galvMat, new THREE.CylinderGeometry(0.46, 0.42, 0.54, 14), 3.25, 0.27, 3.05, 0, -0.35, 0, 1.85, 1, 1);
+  push(galvMat, new THREE.CylinderGeometry(0.46, 0.42, 0.54, 10), 3.25, 0.27, 3.05, 0, -0.35, 0, 1.85, 1, 1);
   for (const [mx, mz] of [[1.55, 3.35], [1.82, 3.22]] as const) {
-    push(galvMat, new THREE.CylinderGeometry(0.16, 0.17, 0.55, 8), mx, 0.27, mz);
+    push(galvMat, new THREE.CylinderGeometry(0.16, 0.17, 0.55, 7), mx, 0.27, mz);
   }
 
   // Animated 18-blade multi-vane Windmill Rotor geometry (scaled by SCALE!)
   const rotorParts: THREE.BufferGeometry[] = [
-    bakeGeo(new THREE.TorusGeometry(1.18 * 0.45, 0.016, 4, 16), 0, 0, 0),
-    bakeGeo(new THREE.TorusGeometry(1.18 * 0.92, 0.020, 4, 20), 0, 0, 0),
+    bakeGeo(new THREE.TorusGeometry(1.18 * 0.45, 0.016, 3, 14), 0, 0, 0),
+    bakeGeo(new THREE.TorusGeometry(1.18 * 0.92, 0.020, 3, 16), 0, 0, 0),
   ];
   for (let b = 0; b < 18; b++) {
     const a = (b / 18) * Math.PI * 2;
@@ -1532,7 +1513,8 @@ export function buildFarmsteadAssets(wrapFog: (m: THREE.MeshStandardMaterial) =>
 
   const parts: BatchedPart[] = [];
   for (const [mat, geos] of buckets) {
-    parts.push({ geo: mergeSafe(geos), mat, castShadow: mat !== windowMat });
+    // Skip thin iron hardware (ladder rungs, weathervane, door tracks) & glass from shadow-map pass
+    parts.push({ geo: mergeSafe(geos), mat, castShadow: mat !== windowMat && mat !== ironMat });
   }
 
   // Exact tangible Rapier3D physics collider templates in Farmstead local coordinates (scaled by SCALE!)
@@ -1925,11 +1907,11 @@ export function buildOutpostAssets(wrapFog: (m: THREE.MeshStandardMaterial) => T
   ] as const) {
     push(crateMat, new THREE.BoxGeometry(cw, ch, cd), ox + cx, cy + ch * 0.5, oz + cz, 0, cry, 0);
   }
-  push(timberMat, new THREE.CylinderGeometry(0.27, 0.26, 0.78, 10), ox + 2.42, deckY + 0.41, oz + cabD * 0.5 + 0.55);
+  push(timberMat, new THREE.CylinderGeometry(0.27, 0.26, 0.78, 8), ox + 2.42, deckY + 0.41, oz + cabD * 0.5 + 0.55);
   for (const [dx, dz, col] of [[3.65, 2.35, colDrumRed], [3.75, 1.68, colDrumOchre]] as const) {
-    push(metalPropMat, new THREE.CylinderGeometry(0.28, 0.28, 0.86, 12), ox + dx, 0.43, oz + dz, 0, 0, 0, 1, 1, 1, col);
-    pushIron(new THREE.TorusGeometry(0.286, 0.014, 4, 12), ox + dx, 0.29, oz + dz, Math.PI * 0.5);
-    pushIron(new THREE.TorusGeometry(0.286, 0.014, 4, 12), ox + dx, 0.57, oz + dz, Math.PI * 0.5);
+    push(metalPropMat, new THREE.CylinderGeometry(0.28, 0.28, 0.86, 10), ox + dx, 0.43, oz + dz, 0, 0, 0, 1, 1, 1, col);
+    pushIron(new THREE.TorusGeometry(0.286, 0.014, 3, 10), ox + dx, 0.29, oz + dz, Math.PI * 0.5);
+    pushIron(new THREE.TorusGeometry(0.286, 0.014, 3, 10), ox + dx, 0.57, oz + dz, Math.PI * 0.5);
   }
 
   // --- B. WOODEN WATER TOWER (tx = 4.15, tz = -1.65) ---
@@ -1974,16 +1956,16 @@ export function buildOutpostAssets(wrapFog: (m: THREE.MeshStandardMaterial) => T
   // Timber deck + Cylindrical redwood stave tank + 7 iron tension hoops + conical metal roof + vent finial
   const tankBaseY = platformY + 0.16;
   const tankTopY = tankBaseY + tankH;
-  push(timberMat, new THREE.CylinderGeometry(tankR + 0.36, tankR + 0.36, 0.16, 16), tx, platformY + 0.08, tz);
-  push(redwoodMat, new THREE.CylinderGeometry(tankR, tankR * 1.015, tankH, 18, 1), tx, tankBaseY + tankH * 0.5, tz);
+  push(timberMat, new THREE.CylinderGeometry(tankR + 0.36, tankR + 0.36, 0.16, 12), tx, platformY + 0.08, tz);
+  push(redwoodMat, new THREE.CylinderGeometry(tankR, tankR * 1.015, tankH, 14, 1), tx, tankBaseY + tankH * 0.5, tz);
   for (const f of [0.06, 0.18, 0.32, 0.48, 0.65, 0.82, 0.95]) {
     const hy = tankBaseY + f * tankH;
     const hr = THREE.MathUtils.lerp(tankR * 1.015, tankR, f) + 0.016;
-    pushRust(new THREE.TorusGeometry(hr, 0.018, 4, 18), tx, hy, tz, Math.PI * 0.5);
+    pushRust(new THREE.TorusGeometry(hr, 0.018, 3, 14), tx, hy, tz, Math.PI * 0.5);
   }
-  push(roofMat, new THREE.ConeGeometry(tankR + 0.24, 1.08, 18), tx, tankTopY + 0.52, tz);
-  pushRust(new THREE.CylinderGeometry(0.12, 0.14, 0.22, 8), tx, tankTopY + 1.12, tz);
-  pushRust(new THREE.ConeGeometry(0.20, 0.14, 8), tx, tankTopY + 1.28, tz);
+  push(roofMat, new THREE.ConeGeometry(tankR + 0.24, 1.08, 14), tx, tankTopY + 0.52, tz);
+  pushRust(new THREE.CylinderGeometry(0.12, 0.14, 0.22, 7), tx, tankTopY + 1.12, tz);
+  pushRust(new THREE.ConeGeometry(0.20, 0.14, 7), tx, tankTopY + 1.28, tz);
 
   // Side timber ladder + articulated water delivery spout & counterweight
   const ladBotX = tx + legBase + 0.24, ladTopX = tx + tankR + 0.28, ladTopY = platformY + 0.65;
@@ -2003,7 +1985,8 @@ export function buildOutpostAssets(wrapFog: (m: THREE.MeshStandardMaterial) => T
   pushIron(new THREE.BoxGeometry(0.026, 1.15, 0.026), tx, platformY + 0.20, spZ + 0.72, -0.62);
   pushIron(new THREE.IcosahedronGeometry(0.12, 0), tx, platformY + 0.63, spZ + 0.28);
 
-  const NO_SHADOW_OUTPOST = new Set<THREE.Material>([windowGlowMat, lanternGlowMat, signMat, crateMat]);
+  // Skip glass, lantern, flat sign, porch crates & thin iron hoops/small drums from shadow pass
+  const NO_SHADOW_OUTPOST = new Set<THREE.Material>([windowGlowMat, lanternGlowMat, signMat, crateMat, metalPropMat]);
   const parts: BatchedPart[] = [];
   for (const [mat, geos] of buckets) {
     parts.push({ geo: mergeSafe(geos), mat, castShadow: !NO_SHADOW_OUTPOST.has(mat) });

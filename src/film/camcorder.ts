@@ -27,8 +27,9 @@ export function createCamcorder(
   weather: Weather,
   tornado: ReturnType<typeof createTornado>,
   onNotify?: (message: string, durationMs?: number) => void,
+  onGalleryToggle?: (open: boolean, fromEscape?: boolean) => void,
 ) {
-  const gallery = createGallery();
+  const gallery = createGallery(onGalleryToggle);
   const finder = createViewfinder();
   let up = false;
   let mode: CameraMode = 'photo';
@@ -49,6 +50,7 @@ export function createCamcorder(
   let pendingPhoto = false;
   let lastPhotoScore = 0;
   let lastAppliedZoom = -1;
+  let targetFov = 60;
 
   const walker = new THREE.Vector3();
   const previous = new THREE.Quaternion();
@@ -70,16 +72,16 @@ export function createCamcorder(
     time: { value: 0 },
   };
   const scene = new THREE.Scene();
+  scene.matrixWorldAutoUpdate = false;
   const flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  scene.add(
-    new THREE.Mesh(
-      new THREE.PlaneGeometry(2, 2),
-      new THREE.ShaderMaterial({
-        uniforms,
-        depthTest: false,
-        depthWrite: false,
-        vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-        fragmentShader: /* glsl */ `
+  const quad = new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.ShaderMaterial({
+      uniforms,
+      depthTest: false,
+      depthWrite: false,
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: /* glsl */ `
           uniform sampler2D map;
           uniform vec2 texel;
           uniform float blur, dirt, time;
@@ -114,9 +116,11 @@ export function createCamcorder(
             gl_FragColor = vec4(c, 1.0);
           }
         `,
-      }),
-    ),
+    }),
   );
+  quad.matrixAutoUpdate = false;
+  quad.frustumCulled = false;
+  scene.add(quad);
 
   function releaseFrameTexture(): void {
     if (frame) {
@@ -161,6 +165,9 @@ export function createCamcorder(
       if (e.data.size > 0) chunks.push(e.data);
     };
     rec.onstop = () => {
+      // Stop canvas video capture tracks immediately so captureStream(60) doesn't keep encoding in background!
+      // (Leave audio tracks untouched since they belong to the shared audio().tape MediaStream.)
+      stream.getVideoTracks().forEach((t) => t.stop());
       const rate = score / Math.max(seconds, 3);
       const stars = countStars(rate, VIDEO_STARS);
       const savedSeconds = Math.max(1, Math.round(seconds));
@@ -380,7 +387,10 @@ export function createCamcorder(
     previous.copy(camera.quaternion);
     if (zoom !== lastAppliedZoom) {
       lastAppliedZoom = zoom;
-      camera.fov = 2 * Math.atan(TAN_HALF_FOV / zoom) * RAD_TO_DEG;
+      targetFov = 2 * Math.atan(TAN_HALF_FOV / zoom) * RAD_TO_DEG;
+    }
+    if (Math.abs(camera.fov - targetFov) > 0.01) {
+      camera.fov = targetFov;
       camera.updateProjectionMatrix();
     }
     camera.updateMatrixWorld();
@@ -465,9 +475,15 @@ export function createCamcorder(
     }
   }
 
+  function shift(dx: number, dz: number): void {
+    walker.x -= dx;
+    walker.z -= dz;
+  }
+
   return {
     update,
     render,
+    shift,
     look,
     zoomStep,
     openPhoto: (camera: THREE.PerspectiveCamera) => openWithMode(camera, 'photo'),

@@ -87,6 +87,10 @@ export function createWeather() {
   const targetHorizon = new THREE.Color();
   const targetZenith = new THREE.Color();
   let curNight = 0;
+  let initialized = false;
+  let lastHour = -1;
+  let lastProx = -1;
+  let lastFlash = -1;
 
   const next = () => {
     index = (index + 1) % STATES.length;
@@ -99,11 +103,31 @@ export function createWeather() {
   }
 
   function update(dt: number): void {
+    const hourChanged = hour !== lastHour;
+    // When paused (dt <= 0), never snap an in-progress weather transition! Only snap on init or explicit hour switch (KeyT).
+    if (
+      dt <= 0 &&
+      initialized &&
+      !hourChanged &&
+      tornadoProximity === lastProx &&
+      env.flash.value === lastFlash
+    ) {
+      return;
+    }
+
+    const snapWeather = !initialized;
+    const snapHour = !initialized || (dt <= 0 && hourChanged);
+    initialized = true;
+    lastHour = hour;
+    lastProx = tornadoProximity;
+
     if (dt > 0 && (age += dt) > stateDuration) next();
-    const k = dt > 0 ? 1 - Math.exp(-dt / 6.5) : 1;
-    const target = STATES[index]!.v;
-    for (let i = 0; i < 7; i++) {
-      now[i]! += (target[i]! - now[i]!) * k;
+    const k = dt > 0 ? 1 - Math.exp(-dt / 6.5) : snapWeather ? 1 : 0;
+    if (k > 0) {
+      const target = STATES[index]!.v;
+      for (let i = 0; i < 7; i++) {
+        now[i]! += (target[i]! - now[i]!) * k;
+      }
     }
 
     const cover = now[0]!;
@@ -117,9 +141,11 @@ export function createWeather() {
     const sGreen = sGreenRaw <= 0 ? 0 : sGreenRaw >= 1 ? 1 : sGreenRaw;
 
     const h = HOURS[hour]!;
-    const hk = dt > 0 ? 1 - Math.exp(-dt / 3.0) : 1;
-    curNight += (h.night - curNight) * hk;
-    exposure += (h.exposure * (1 - dark * 0.14) - exposure) * hk;
+    const hk = dt > 0 ? 1 - Math.exp(-dt / 3.0) : snapHour ? 1 : 0;
+    if (hk > 0) {
+      curNight += (h.night - curNight) * hk;
+      exposure += (h.exposure * (1 - dark * 0.14) - exposure) * hk;
+    }
 
     env.time.value += dt;
     env.cover.value = cover;
@@ -144,26 +170,32 @@ export function createWeather() {
       env.cloudShadowOffset.value.x += (8 + storm * 14) * dt;
       env.cloudShadowOffset.value.y += (3.5 + storm * 6) * dt;
     }
+    lastFlash = env.flash.value;
 
     const targetSunDir = HOUR_SUN_DIRS[hour]!;
-    if (dt === 0) env.sunDir.value.copy(targetSunDir);
-    else env.sunDir.value.lerp(targetSunDir, hk).normalize();
+    if (snapHour) {
+      env.sunDir.value.copy(targetSunDir);
+    } else if (hk > 0 && env.sunDir.value.distanceToSquared(targetSunDir) > 1e-8) {
+      env.sunDir.value.lerp(targetSunDir, hk).normalize();
+    }
 
-    env.sunColor.value.lerp(HOUR_SUN_COLS[hour]!, hk);
+    if (hk > 0) {
+      env.sunColor.value.lerp(HOUR_SUN_COLS[hour]!, hk);
+    }
 
     tmpStorm.copy(grey).lerp(stormOlive, sGreen * 0.65).lerp(nightGrey, curNight * 0.85);
 
     targetZenith.copy(HOUR_ZENITHS[hour]!).lerp(tmpStorm, cover * 0.72).multiplyScalar(1 - dark * 0.52);
-    if (dt === 0) env.zenith.value.copy(targetZenith);
-    else env.zenith.value.lerp(targetZenith, hk);
+    if (snapHour) env.zenith.value.copy(targetZenith);
+    else if (hk > 0) env.zenith.value.lerp(targetZenith, hk);
 
     targetHorizon.copy(HOUR_HORIZONS[hour]!).lerp(tmpStorm, cover * 0.78).multiplyScalar(1 - dark * 0.42);
     // Subtle dusty/hazy lift near violent tornado
     if (tornadoProximity > 0.01) {
       targetHorizon.lerp(tmpSun.setRGB(0.22, 0.2, 0.17).multiplyScalar(1 - curNight * 0.75), tornadoProximity * 0.45);
     }
-    if (dt === 0) SKY.copy(targetHorizon);
-    else SKY.lerp(targetHorizon, hk);
+    if (snapHour) SKY.copy(targetHorizon);
+    else if (hk > 0) SKY.lerp(targetHorizon, hk);
 
     env.fogColor.value.copy(SKY);
     // Subtle blue-white lightning glow lifts the horizon fog smoothly without breaking sky continuity

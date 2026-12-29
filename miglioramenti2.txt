@@ -1,0 +1,13 @@
+
+crea 5 agenti e ognuno deve fare alcuni di questi miglioramenti, in modo che il lavoro sia distribuito. Alla fine TUTTI i miglioramenti devono essere completati e funzionanti e ogni agente deve provare e ottimizzare al massimo il suo lavoeo e il codice, cercando anche eventuali bug eliminandoli.
+
+poi voglio che il mio spawn sia sempre diverso e che ci sia più varietà nel tipo di strade perchè ora ci sono solo incroci noiosi. 
+Inoltre fai in modo di aggiungere il traffico, quindi macchine che camminano per strada, che camminano da sole e seguono la strada alla perfezione, soggette anche loro ai danni del tornado. 
+Il livello del traffico può essere regolato da uno slider nelle impostazioni. I due nuovi modelli di macchina li trovi sempre nella cartella dei modelli e fai in modo, se riesci, di randomizzare il colore della carrozzeria.
+Aggiungi poi lo spawn delle gas station, modello che ho sempre aggiunto nell a cartella dei modelli, e fai in modo che siano posizionate in punti casuali della mappa, ma non troppo vicine tra loro.
+rendi meno raro lo spawn dell'emporio anche, non l'ho mai trovato.
+Dopo tutte queste aggiunte fai in modo di bilanciare bene lo spawn delle strutture e di tutto, affinchè il mondo sia pieno e sembri vivo ma non troppo
+migliora anche l'effetto delle goccioline d'acqua sparate dietro alla macchina, ora sono troppo grandi e visibili. Deve essere tipo una piccola "nube" di goccioline microscopiche che poi si dissolve.
+Aggiungi anche dei trattori (modelli che trovi nella cartella dei modelli) che camminano e arrano i campi, lasciando dietro di loro i solchi dell'aratro,soggetti anch'essi ai danni del tornado. 
+Fai in modo che i trattori abbiano un comportamento realistico, seguendo percorsi prestabiliti nei campi e fermandosi per lavorare la terra.
+Inoltre se mi avvicino ai bordi della strada si creano questi quadrati scuri e non va bene.
