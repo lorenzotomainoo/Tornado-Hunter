@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { loadGLTFModel } from './AssetManager';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 const URL = `${import.meta.env.BASE_URL}assets/models/vehicles/pickup_truck.glb`;
@@ -314,10 +314,12 @@ function bake(node: THREE.Object3D, space: THREE.Matrix4, rig: TruckModelRig, sc
 }
 
 export function loadTruckModel(rig: TruckModelRig): void {
-  new GLTFLoader().load(
-    URL,
-    (gltf) => {
-      const root = gltf.scene;
+  void loadGLTFModel(URL, true).then((gltf) => {
+    if (!gltf) {
+      console.warn('Modello pickup non caricato, uso quello procedurale');
+      return;
+    }
+    const root = gltf.scene;
       root.updateMatrixWorld(true);
       const body = root.getObjectByName('Body_Suspension');
       if (!body) return;
@@ -396,8 +398,5 @@ export function loadTruckModel(rig: TruckModelRig): void {
       disposeGltfNode(root);
       disposeGltfNode(removedHood);
       for (const g of fallbackGeos) g.dispose();
-    },
-    undefined,
-    (err) => console.warn('Modello pickup non caricato, uso quello procedurale:', err),
-  );
+  });
 }

@@ -530,8 +530,14 @@ export class EnvironmentProps {
     this.powerLines = new THREE.LineSegments(this.powerLineGeo, powerLineMat);
     this.powerLines.frustumCulled = false;
     this.group.add(this.powerLines);
+  }
 
-    // Async load Poly Haven CC0 glTF 3D props (barrel & wooden_crate)
+  private externalModelsStarted = false;
+
+  /** Streams heavy external GLB/glTF props in the background AFTER startup so initial boot stays instant! */
+  public startBackgroundModels(): void {
+    if (this.externalModelsStarted) return;
+    this.externalModelsStarted = true;
     void this.loadExternalCC0Props();
   }
 

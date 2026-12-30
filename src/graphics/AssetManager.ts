@@ -388,16 +388,16 @@ function registerGLTFTexture(
   }
 }
 
-export function loadGLTFModel(url: string): Promise<GLTF | null> {
+export function loadGLTFModel(url: string, track = false): Promise<GLTF | null> {
   let promise = GLTF_CACHE.get(url);
   if (!promise) {
-    trackedTotal++;
+    if (track) trackedTotal++;
     promise = new Promise((resolve) => {
       let settled = false;
       const settle = (result: GLTF | null) => {
         if (settled) return;
         settled = true;
-        trackedDone++;
+        if (track) trackedDone++;
         resolve(result);
       };
       try {

@@ -1,0 +1,58 @@
+Aggiungi il multiplayer online
+(TypeScript, Vite, Three.js, deploy come sito statico con GitHub Actions).
+Prima leggi il codice (main.ts, grafica del veicolo, tornado, meteo, mondo, audio, UI,
+salvataggi), poi proponi un piano breve e implementalo a fasi.
+
+MENU INIZIALE
+- Aggiungi due pulsanti ed elimina il pulsante che c'è ora "Gioca": "Gioca da solo" e "Gioca con amici", nello stile del menu attuale.
+- "Gioca da solo" deve funzionare esattamente come ora.
+- "Gioca con amici": inserimento del nome (obbligatorio, max 14 caratteri), poi
+  "Crea stanza" oppure "Entra con codice".
+
+STANZE
+- Codice di 4 caratteri, cifre e lettere maiuscole (senza O, 0, I, 1 per evitare errori).
+- L'host vede il codice, può copiarlo, vede chi è entrato e avvia la partita.
+- Da 2 a 6 giocatori; si può entrare anche a partita iniziata.
+- Messaggi chiari per codice errato, stanza piena, host disconnesso.
+
+RETE
+- Il sito è statico: usa WebRTC con PeerJS, host autoritativo.
+- Deve funzionare anche tra reti diverse e da rete mobile: prevedi server STUN e TURN
+  configurabili, con timeout e messaggi di errore.
+- Invia posizione, rotazione, velocità, sterzo, fari e freni 15-20 volte al secondo,
+  con interpolazione. Usa coordinate del mondo, tenendo conto della ricentratura dell'origine.
+- Tutti devono vedere lo stesso mondo (stesso seed) e gli stessi tornado, meteo e ora
+  del giorno, decisi dall'host.
+- In multiplayer la pausa non ferma il gioco.
+
+VEICOLI E NOMI
+- Ogni giocatore riceve un modello e un colore casuali, assegnati dall'host, senza
+  doppioni finché possibile.
+- Nome sopra ogni auto, sempre rivolto alla camera, leggibile da lontano.
+
+CLASSIFICA
+- Piccola, in alto, con nome, colore e punti totali, aggiornata in tempo reale.
+- I punti si guadagnano fotografando o filmando i tornado: di più se il tornado è
+  più vicino, più forte e ben inquadrato. L'host convalida e somma i punti.
+- I punti restano finché la stanza è aperta, anche se un giocatore si riconnette.
+
+VINCOLI
+- Non peggiorare le prestazioni: condividi geometrie e materiali tra le auto e
+  semplifica quelle lontane.
+- Verifica con "npm run build" e prova con due finestre del browser.
+- Alla fine spiega cosa hai testato, cosa no e come configurare il server TURN.
+
+APPUNTO OPERATIVO (DIVISIONE LAVORO)
+- Spawna 2 agenti in parallelo che si dividono questo lavoro in modo disgiunto:
+  1. Agente 1 (Rete, Stanze, Sync Mondo/Meteo/Tornado & UI/Lobby/Classifica):
+     dipendenza PeerJS, layer WebRTC host-autoritativo con STUN/TURN configurabili,
+     gestione stanze (codice 4 caratteri, 2-6 giocatori, join a partita iniziata,
+     riconnessione con punti preservati), menu ("Gioca da solo" / "Gioca con amici",
+     lobby, classifica real-time con convalida punteggi foto/video, i18n IT/EN) e
+     sincronizzazione seed/meteo/ora/tornado/pausa non bloccante.
+  2. Agente 2 (Veicoli Remoti, Interpolazione & Integrazione Gioco):
+     rendering ottimizzato dei veicoli remoti (geometrie e materiali condivisi,
+     semplificazione a distanza, assegnazione modello/colore univoco, nametag
+     sempre leggibile verso la camera), interpolazione 15-20 Hz in coordinate del
+     mondo con gestione della ricentratura origine e aggancio in main.ts/camcorder.
+```

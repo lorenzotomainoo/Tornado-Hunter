@@ -101,16 +101,11 @@ async function start(): Promise<void> {
   const loadStartMs = performance.now();
   installGlobalUiClickAudio();
 
-  // Phase 1: Transfer & verify localStorage settings, IndexedDB gallery storage & preload storm audio
-  loader.setTarget(12, t('loadAudio'));
+  // Phase 1: Hydrate settings, IndexedDB & Rapier WASM in parallel (heavy audio & background GLBs stream AFTER initial reveal!)
+  loader.setTarget(14, t('loadPhysics'));
   loader.tick(0.05);
-  await Promise.all([hydrateSettings(), warmGalleryStorage(), preloadStormAudio()]);
-  loader.setTarget(20, t('loadPhysics'));
-  loader.tick(0.05);
-  await yieldFrame();
+  await Promise.all([hydrateSettings(), warmGalleryStorage(), RAPIER.init()]);
 
-  // Phase 2: Initialize Rapier3D WASM & apply quality VRAM budget
-  await RAPIER.init();
   const qualityManager = new GraphicsQualityManager(renderer, settings.quality, settings.autoQuality);
   activeQualityManager = qualityManager;
   {
@@ -118,48 +113,61 @@ async function start(): Promise<void> {
     setAssetTextureBudget(initProf.maxTextureSize, initProf.maxDetailTextureSize);
     setAssetAnisotropy(initProf.anisotropy);
   }
-  loader.setTarget(30, t('loadWorld'));
+  loader.setTarget(28, t('loadWorld'));
   loader.tick(0.05);
-  await yieldFrame();
 
-  // Phase 3: Build core world, weather, vehicle, procedural landmarks & post-processing (yielding frames so loader stays smooth)
+  // Phase 2: Spawn terrain & wheat Web Workers IMMEDIATELY so multi-core chunk building runs in parallel with main-thread setup!
   const roads = createRoads(seed);
+  const fixedSpawn = new URLSearchParams(location.search).has('fixedspawn');
+  const spawnPose = fixedSpawn
+    ? (() => {
+        const yaw = Math.atan2(roads.line(0, 0, 2) - roads.line(0, 0, -2), 4);
+        const laneOffset = 2.15;
+        return {
+          x: roads.line(0, 0, 0) - Math.cos(yaw) * laneOffset,
+          z: Math.sin(yaw) * laneOffset,
+          yaw,
+        };
+      })()
+    : roads.pickRandomSpawn();
+
   const weather = createWeather();
   const wind = new WindSystem();
   const lighting = new LightingSystem(renderer, scene);
   const tornado = createTornado(scene, weather.env, wind);
-  loader.setTarget(34, t('loadVeg'));
-  loader.tick(0.05);
-  await yieldFrame();
-
   const wheat = createWheat(scene, seed, weather.env, tornado.shared, wind);
   const world = createWorld(scene, seed, {
     ...weather.env,
     ...tornado.shared,
     trail: { value: wheat.trail.texture },
   });
-  const sky = createSky(renderer, weather);
-  scene.background = sky.texture;
-  loader.setTarget(40, t('loadWeather'));
+  // Rebase floating origin & kick off terrain + wheat workers BEFORE constructing heavy props/models/pipeline!
+  world.origin.x = Math.round(spawnPose.x / 512) * 512;
+  world.origin.z = Math.round(spawnPose.z / 512) * 512;
+  world.update(spawnPose.x, spawnPose.z, 4);
+  camera.position.set(spawnPose.x - world.origin.x, 4, spawnPose.z - world.origin.z);
+  wheat.trail.recentre(spawnPose.x, spawnPose.z);
+  wheat.update(camera, world.origin);
+  loader.setTarget(38, t('loadWeather'));
   loader.tick(0.05);
   await yieldFrame();
 
+  const sky = createSky(renderer, weather);
+  scene.background = sky.texture;
   const rainSystem = new RainSystem(scene, weather, wind);
   const lightning = new LightningSystem(scene);
   const particles = new ParticleSystem(scene, weather);
+  const truck = createTruck(scene);
   const props = new EnvironmentProps(scene, seed, roads, weather, wind);
   const traffic = new TrafficSystem(scene, roads, seed);
   const tractors = new TractorSystem(scene, seed, roads, weather);
   const life = createWorldLife(scene);
-  loader.setTarget(44, t('loadPipeline'));
+  loader.setTarget(48, t('loadPipeline'));
   loader.tick(0.05);
   await yieldFrame();
 
   postProcess = new PostProcessingPipeline(renderer, scene, camera);
   resize();
-  loader.setTarget(48, t('loadTruck'));
-  loader.tick(0.05);
-  await yieldFrame();
 
   const toast = document.getElementById('toast')!;
   let timer = 0;
@@ -171,10 +179,8 @@ async function start(): Promise<void> {
   };
 
   const physics = createPhysics(roads, world.origin, weather.env.wet, tornado.sampleVortex);
-  const truck = createTruck(scene);
   loader.setTarget(54, t('loadCam'));
   loader.tick(0.05);
-  await yieldFrame();
   let suppressPointerLockPauseUntil = 0;
   let menuRef: { readonly visible: boolean } | null = null;
   let touchEnabled = () => false;
@@ -265,23 +271,7 @@ async function start(): Promise<void> {
   const WHEEL_OFF_X = [-0.7, 0.7] as const;
 
   const rig = createRig(camera, renderer.domElement);
-  const fixedSpawn = new URLSearchParams(location.search).has('fixedspawn');
-  const spawnPose = fixedSpawn
-    ? (() => {
-        const yaw = Math.atan2(roads.line(0, 0, 2) - roads.line(0, 0, -2), 4);
-        const laneOffset = 2.15;
-        return {
-          x: roads.line(0, 0, 0) - Math.cos(yaw) * laneOffset,
-          z: Math.sin(yaw) * laneOffset,
-          yaw,
-        };
-      })()
-    : roads.pickRandomSpawn();
-  // Rebase floating origin cleanly near the randomized spawn for crisp full-precision rendering from frame 1
-  world.origin.x = Math.round(spawnPose.x / 512) * 512;
-  world.origin.z = Math.round(spawnPose.z / 512) * 512;
   physics.place(spawnPose.x - world.origin.x, spawnPose.z - world.origin.z, spawnPose.yaw);
-  wheat.trail.recentre(spawnPose.x, spawnPose.z);
 
   if (new URLSearchParams(location.search).has('debug')) {
     (window as unknown as Record<string, unknown>).__steppaDebug = {
@@ -572,17 +562,37 @@ async function start(): Promise<void> {
   let frames = 0;
   let since = last;
   let warmupFrames = 0;
+  let shaderCompileStarted = false;
+  let shaderCompileDone = false;
   let menuRevealed = false;
+
+  // Kick off parallel WebGL2 shader compilation (KHR_parallel_shader_compile) right away while terrain & pickup load!
+  const runParallelCompile = () => {
+    if (shaderCompileStarted) return;
+    shaderCompileStarted = true;
+    const asyncFn = (renderer as THREE.WebGLRenderer & {
+      compileAsync?: (s: THREE.Object3D, c: THREE.Camera) => Promise<THREE.Object3D>;
+    }).compileAsync;
+    if (typeof asyncFn === 'function') {
+      void asyncFn
+        .call(renderer, scene, camera)
+        .catch(() => {})
+        .finally(() => {
+          shaderCompileDone = true;
+        });
+    } else {
+      shaderCompileDone = true;
+    }
+  };
+  runParallelCompile();
   let lastTrailX = Number.NaN;
   let lastTrailZ = Number.NaN;
   const local = new THREE.Vector3();
 
-  // Kick off initial terrain & props streaming gently across yielded frames so the loader stays buttery-smooth
-  world.update(spawnPose.x, spawnPose.z, 2);
-  await yieldFrame();
+  // Install any terrain chunks already finished by workers + build initial props & colliders
+  world.update(spawnPose.x, spawnPose.z, 4);
   props.update(0, spawnPose.x, spawnPose.z, world.origin);
   physics.syncPropColliders(props.colliders, props.collidersVersion);
-  await yieldFrame();
 
   // Smart 75 FPS cap:
   // - On <= 78 Hz monitors (including 60Hz & 75Hz), run 100% natively at hardware VSync with ZERO skipped frames!
@@ -713,8 +723,8 @@ async function start(): Promise<void> {
     }
     weather.setTornadoProximity(tornadoProx);
 
-    // Stream terrain chunks gently (2/frame during loading so compositor wind stays fluid!), props & Rapier3D colliders
-    world.update(wx, wz, loader.active ? 2 : 1);
+    // Stream terrain chunks briskly (4/frame during loading, 1/frame in gameplay), props & Rapier3D colliders
+    world.update(wx, wz, loader.active ? 4 : 1);
     props.update(dt, wx, wz, world.origin);
     physics.syncPropColliders(props.colliders, props.collidersVersion);
 
@@ -1075,7 +1085,9 @@ async function start(): Promise<void> {
     touch.sync(touchSyncBuf);
 
     // Main HDR render + Post-Processing + Windshield Glass + Camcorder Viewfinder
-    if (!loader.active || loadWorldReady) {
+    // Wait until async parallel shader compile finishes before the warm-up frame so the loader never stalls!
+    const readyToWarmRender = !loader.active || (loadWorldReady && shaderCompileDone);
+    if (readyToWarmRender) {
       postProcess!.render(weather);
       glass.render(renderer, film.up ? film.view : rig.view, camera.aspect, truck.telemetry);
       film.render();
@@ -1086,8 +1098,8 @@ async function start(): Promise<void> {
       const assets = loadAssets!;
       const terrain = loadTerrain!;
       const vegRatio = wheat.ready ? 1 : 0;
-      if (loadWorldReady) warmupFrames++;
-      const warmRatio = Math.min(1, warmupFrames / 3);
+      if (loadWorldReady && shaderCompileDone) warmupFrames++;
+      const warmRatio = shaderCompileDone ? Math.min(1, 0.5 + warmupFrames * 0.5) : loadWorldReady ? 0.25 : 0;
 
       const pct = 54 + assets.ratio * 16 + terrain.ratio * 18 + vegRatio * 6 + warmRatio * 6;
       const phaseMsg =
@@ -1101,15 +1113,20 @@ async function start(): Promise<void> {
       loader.setTarget(pct, phaseMsg);
 
       const timedOut = now - loadStartMs > 10000;
-      if ((loadWorldReady && warmupFrames >= 3) || timedOut) {
+      if ((loadWorldReady && shaderCompileDone && warmupFrames >= 1) || timedOut) {
         loader.finish();
       }
       loader.tick(real);
 
-      // Reveal minimal title menu cleanly as soon as the loading screen starts its fade-out
+      // Reveal minimal title menu cleanly as soon as the loading screen starts its fade-out,
+      // then stagger heavy background models (structures, poplars, traffic, tractors) & storm audio seamlessly!
       if (!loader.active && !menuRevealed) {
         menuRevealed = true;
         menu.open();
+        void preloadStormAudio();
+        props.startBackgroundModels();
+        window.setTimeout(() => traffic.startBackgroundModels(), 250);
+        window.setTimeout(() => tractors.startBackgroundModels(), 600);
       }
     }
 

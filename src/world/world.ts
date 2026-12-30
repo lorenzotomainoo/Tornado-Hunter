@@ -26,7 +26,7 @@ interface Chunk { cx: number; cz: number; lod: number; mesh: THREE.Mesh }
 interface WorkerSlot { worker: Worker; busyKey: number; busyLod: number }
 
 export function createWorld(scene: THREE.Scene, seed: number, env: Record<string, THREE.IUniform>) {
-  const workerCount = Math.min(2, Math.max(1, (navigator.hardwareConcurrency || 4) >> 1));
+  const workerCount = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) >> 1));
   const workers: WorkerSlot[] = [];
   const material = createMaterial(env);
   const chunks = new Map<number, Chunk>();
@@ -292,7 +292,8 @@ export function createWorld(scene: THREE.Scene, seed: number, env: Record<string
       }
     }
     const ratio = total > 0 ? loaded / total : 1;
-    return { loaded, total, ratio, coreReady: innerDone && ratio >= 0.92 };
+    // Inner 3x3 (768m x 768m LOD0) + half of outer ring gives a complete horizon fast; outer LOD1 finishes streaming seamlessly!
+    return { loaded, total, ratio, coreReady: innerDone && ratio >= 0.52 };
   }
 
   return { origin, update, rebase, applyQuality, getLoadProgress };

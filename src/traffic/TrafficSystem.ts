@@ -847,18 +847,26 @@ export class TrafficSystem {
       this.colliderBacking.push({ x: 0, y: 0, z: 0, hx: 1.02, hy: 0.72, hz: 2.5, yaw: 0 });
       this.smokeBacking.push({ x: 0, y: 0, z: 0, intensity: 0 });
     }
+  }
 
-    // Load both GLB vehicle models once asynchronously & bake into ultra-low-draw-call templates
-    for (let idx = 0; idx < MODEL_SPECS.length; idx++) {
-      const spec = MODEL_SPECS[idx]!;
-      void loadGLTFModel(spec.url).then((gltf) => {
-        if (!gltf) return;
+  private modelsStarted = false;
+
+  /** Streams traffic GLBs after initial boot so they never compete with hero pickup / terrain loading. */
+  public startBackgroundModels(): void {
+    if (this.modelsStarted) return;
+    this.modelsStarted = true;
+    void (async () => {
+      for (let idx = 0; idx < MODEL_SPECS.length; idx++) {
+        const spec = MODEL_SPECS[idx]!;
+        const gltf = await loadGLTFModel(spec.url);
+        if (!gltf) continue;
         const baked = buildBakedTemplate(gltf.scene, idx);
-        if (!baked) return;
+        if (!baked) continue;
         this.templates[idx] = baked;
         this.populateModelSlots(idx);
-      });
-    }
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      }
+    })();
   }
 
   private rand(): number {

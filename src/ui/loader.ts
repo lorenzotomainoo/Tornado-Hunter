@@ -80,22 +80,22 @@ export function createLoader(): LoaderController {
     // Use real wall-clock delta (capped cleanly) so UI easing stays responsive even across shader-compile frames
     const step = Math.min(Math.max((now - lastTickMs) / 1000, 0.016), 0.25);
     lastTickMs = now;
-    const speed = finishing ? 14 : 7.5;
+    const speed = finishing ? 24 : 11;
     shown += (target - shown) * (1 - Math.exp(-step * speed));
-    if (Math.abs(target - shown) < 0.4) shown = target;
+    if (Math.abs(target - shown) < 0.5) shown = target;
     paint();
 
     if (finishing && shown >= 99.5) {
       shown = 100;
       paint();
-      if (holdUntil === 0) holdUntil = now + 180;
+      if (holdUntil === 0) holdUntil = now + 40;
       if (now >= holdUntil) {
         active = false;
         if (root) {
           root.classList.add('done');
           window.setTimeout(() => {
             root.hidden = true;
-          }, 580);
+          }, 350);
         }
       }
     }

@@ -356,7 +356,14 @@ export class TractorSystem {
       this.colliderPool.push({ x: 0, y: 0, z: 0, hx: 1.2, hy: 1.55, hz: 2.4, yaw: 0 });
       this.colliderPool.push({ x: 0, y: 0, z: 0, hx: 0.95, hy: 0.65, hz: 1.85, yaw: 0 });
     }
+  }
 
+  private modelsStarted = false;
+
+  /** Streams farm tractor GLB in background after initial boot so startup stays fast & smooth. */
+  public startBackgroundModels(): void {
+    if (this.modelsStarted) return;
+    this.modelsStarted = true;
     void this.loadTemplate();
   }
 
