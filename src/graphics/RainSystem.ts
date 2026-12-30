@@ -119,10 +119,10 @@ export class RainSystem {
             vec3 offset = vec3(uDrift.x * windFactor, uDrift.y * fallSpeed, uDrift.z * windFactor);
             vec3 basePos = mod(iDrop.xyz + offset - cameraPosition, box) - box * 0.5 + cameraPosition;
 
-            // Fast squared-distance + exact view-space frustum cull skips ~80% of behind/off-screen drops!
+            // Fast squared-distance (22.5^2 = 506.25 exact alpha cutoff) + FOV/zoom-safe view-space frustum cull
             vec3 rel = basePos - cameraPosition;
             float d2 = dot(rel, rel);
-            if (d2 > 529.0 || d2 < 0.49) {
+            if (d2 > 506.25 || d2 < 0.49) {
               vCol = vec4(0.0);
               gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
               return;
@@ -130,8 +130,8 @@ export class RainSystem {
             vec3 vRel = (viewMatrix * vec4(rel, 0.0)).xyz;
             if (
               vRel.z > 0.4 ||
-              abs(vRel.x * projectionMatrix[0][0]) > -vRel.z + 0.6 ||
-              abs(vRel.y * projectionMatrix[1][1]) > -vRel.z + 0.6
+              abs(vRel.x * projectionMatrix[0][0]) > -vRel.z + 0.5 * projectionMatrix[0][0] ||
+              abs(vRel.y * projectionMatrix[1][1]) > -vRel.z + 0.5 * projectionMatrix[1][1]
             ) {
               vCol = vec4(0.0);
               gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -159,7 +159,9 @@ export class RainSystem {
               float distV = max(length(away), 1.0);
               float core = vortex0.z + 10.0;
               float pull = clamp((vortex0.w / 60.0) * (core / max(distV, core)), 0.0, 1.35);
-              vec2 sw = normalize(vec2(away.y, -away.x) - away * 0.4);
+              vec2 swRaw = vec2(away.y, -away.x) - away * 0.4;
+              float swLen = length(swRaw);
+              vec2 sw = swLen > 1e-4 ? swRaw / swLen : vec2(1.0, 0.0);
               vel.xz += sw * pull * 14.0;
             }
 
@@ -255,7 +257,12 @@ export class RainSystem {
 
   setHeadlights(pos: THREE.Vector3, dir: THREE.Vector3, power: number): void {
     this.headlightPos.value.copy(pos);
-    this.headlightDir.value.copy(dir).normalize();
+    this.headlightDir.value.copy(dir);
+    if (this.headlightDir.value.lengthSq() > 1e-8) {
+      this.headlightDir.value.normalize();
+    } else {
+      this.headlightDir.value.set(0, 0, 1);
+    }
     this.headlightPower.value = power;
   }
 

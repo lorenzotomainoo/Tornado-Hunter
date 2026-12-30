@@ -87,6 +87,7 @@ export function createWeather() {
   const targetHorizon = new THREE.Color();
   const targetZenith = new THREE.Color();
   let curNight = 0;
+  let curSunsetDim = 1.0;
   let initialized = false;
   let lastHour = -1;
   let lastProx = -1;
@@ -99,14 +100,15 @@ export function createWeather() {
   };
 
   function setTornadoProximity(prox: number): void {
-    tornadoProximity = prox <= 0 ? 0 : prox >= 1 ? 1 : prox;
+    tornadoProximity = Number.isFinite(prox) ? (prox <= 0 ? 0 : prox >= 1 ? 1 : prox) : 0;
   }
 
   function update(dt: number): void {
+    const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
     const hourChanged = hour !== lastHour;
     // When paused (dt <= 0), never snap an in-progress weather transition! Only snap on init or explicit hour switch (KeyT).
     if (
-      dt <= 0 &&
+      safeDt <= 0 &&
       initialized &&
       !hourChanged &&
       tornadoProximity === lastProx &&
@@ -116,13 +118,13 @@ export function createWeather() {
     }
 
     const snapWeather = !initialized;
-    const snapHour = !initialized || (dt <= 0 && hourChanged);
+    const snapHour = !initialized || (safeDt <= 0 && hourChanged);
     initialized = true;
     lastHour = hour;
     lastProx = tornadoProximity;
 
-    if (dt > 0 && (age += dt) > stateDuration) next();
-    const k = dt > 0 ? 1 - Math.exp(-dt / 6.5) : snapWeather ? 1 : 0;
+    if (safeDt > 0 && (age += safeDt) > stateDuration) next();
+    const k = safeDt > 0 ? 1 - Math.exp(-safeDt / 6.5) : snapWeather ? 1 : 0;
     if (k > 0) {
       const target = STATES[index]!.v;
       for (let i = 0; i < 7; i++) {
@@ -141,13 +143,15 @@ export function createWeather() {
     const sGreen = sGreenRaw <= 0 ? 0 : sGreenRaw >= 1 ? 1 : sGreenRaw;
 
     const h = HOURS[hour]!;
-    const hk = dt > 0 ? 1 - Math.exp(-dt / 3.0) : snapHour ? 1 : 0;
+    const hk = safeDt > 0 ? 1 - Math.exp(-safeDt / 3.0) : snapHour ? 1 : 0;
+    const targetSunsetDim = hour === 2 ? 0.78 : 1.0;
     if (hk > 0) {
       curNight += (h.night - curNight) * hk;
+      curSunsetDim += (targetSunsetDim - curSunsetDim) * hk;
       exposure += (h.exposure * (1 - dark * 0.14) - exposure) * hk;
     }
 
-    env.time.value += dt;
+    env.time.value += safeDt;
     env.cover.value = cover;
     env.dark.value = dark;
     env.rain.value = rain;
@@ -155,20 +159,20 @@ export function createWeather() {
     env.night.value = curNight;
 
     // Ground soaks quickly during rain and dries gradually
-    if (dt > 0) {
-      const nextWet = env.wet.value + (rain > 0.08 ? (rain * dt) / 20 : -dt / 110);
+    if (safeDt > 0) {
+      const nextWet = env.wet.value + (rain > 0.08 ? (rain * safeDt) / 20 : -safeDt / 110);
       env.wet.value = nextWet <= 0 ? 0 : nextWet >= 1 ? 1 : nextWet;
 
       // Crisp exponential decay for lightning flashes (clamped cleanly to 0 to avoid subnormal floats)
       if (env.flash.value > 0.0005) {
-        env.flash.value *= Math.exp(-dt * 10.5);
+        env.flash.value *= Math.exp(-safeDt * 10.5);
       } else {
         env.flash.value = 0;
       }
 
       // Drift cloud shadow projection coordinates with ambient storm flow
-      env.cloudShadowOffset.value.x += (8 + storm * 14) * dt;
-      env.cloudShadowOffset.value.y += (3.5 + storm * 6) * dt;
+      env.cloudShadowOffset.value.x += (8 + storm * 14) * safeDt;
+      env.cloudShadowOffset.value.y += (3.5 + storm * 6) * safeDt;
     }
     lastFlash = env.flash.value;
 
@@ -176,7 +180,12 @@ export function createWeather() {
     if (snapHour) {
       env.sunDir.value.copy(targetSunDir);
     } else if (hk > 0 && env.sunDir.value.distanceToSquared(targetSunDir) > 1e-8) {
-      env.sunDir.value.lerp(targetSunDir, hk).normalize();
+      env.sunDir.value.lerp(targetSunDir, hk);
+      if (env.sunDir.value.lengthSq() > 1e-8) {
+        env.sunDir.value.normalize();
+      } else {
+        env.sunDir.value.copy(targetSunDir);
+      }
     }
 
     if (hk > 0) {
@@ -207,13 +216,12 @@ export function createWeather() {
     // Distance fog density scales naturally from clear horizon to heavy rain / tornado whiteout
     env.fogDensity.value = 0.0004 + fogAmt * 0.00175 + rain * 0.00085 + tornadoProximity * 0.0018;
 
-    const sunsetDim = hour === 2 ? 0.78 : 1.0;
     const nightDim = 1 - curNight * 0.78;
     env.tint.value
       .copy(white)
       .lerp(env.sunColor.value, 0.65)
       .lerp(stormOlive, sGreen * 0.22)
-      .multiplyScalar((1 - dark * 0.52) * sunsetDim * nightDim)
+      .multiplyScalar((1 - dark * 0.52) * curSunsetDim * nightDim)
       .addScalar(env.flash.value * 1.35);
   }
 

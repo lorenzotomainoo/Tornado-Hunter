@@ -1,6 +1,23 @@
 import { pad, pollGamepad } from './core/input';
+import {
+  getLang,
+  RADIO_DIRECTIONS,
+  t,
+  translateHour,
+  translateQuality,
+  translateTornadoLabel,
+  translateWeather,
+} from './core/i18n';
 import { bound, hydrateSettings, saveSettings, settings } from './core/settings';
-import { createSound, getAudioOutputRms, preloadStormAudio, resumeAudio } from './audio/audio';
+import {
+  createSound,
+  getAudioOutputRms,
+  installGlobalUiClickAudio,
+  playImpact,
+  preloadStormAudio,
+  resumeAudio,
+  type ImpactMaterial,
+} from './audio/audio';
 import { createHud, type TornadoAlertData } from './ui/hud';
 import { createLoader } from './ui/loader';
 import { createMenu } from './ui/menu';
@@ -13,7 +30,7 @@ import { EnvironmentProps } from './graphics/EnvironmentProps';
 import { GraphicsQualityManager } from './graphics/GraphicsQualityManager';
 import { LightingSystem } from './graphics/LightingSystem';
 import { LightningSystem } from './graphics/LightningSystem';
-import { ParticleSystem } from './graphics/ParticleSystem';
+import { ParticleSystem, type ParticleSmokeEmitter } from './graphics/ParticleSystem';
 import { PostProcessingPipeline } from './graphics/PostProcessingPipeline';
 import { RainSystem } from './graphics/RainSystem';
 import { createTornado } from './graphics/TornadoRenderer';
@@ -28,6 +45,8 @@ import { warmGalleryStorage } from './film/gallery';
 import { createRig, type CameraMotionContext } from './camera/rig';
 import { createPhysics } from './vehicle/physics';
 import { createRoads } from './roads/roads';
+import { TrafficSystem } from './traffic/TrafficSystem';
+import { TractorSystem } from './world/TractorSystem';
 import { fieldAt } from './world/fields';
 import { createWorld } from './world/world';
 
@@ -46,8 +65,6 @@ document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(65, 1, 0.12, 2800);
-
-const RADIO_DIRS = ['nord', 'nord est', 'est', 'sud est', 'sud', 'sud ovest', 'ovest', 'nord ovest'] as const;
 
 let postProcess: PostProcessingPipeline | null = null;
 let activeQualityManager: GraphicsQualityManager | null = null;
@@ -82,12 +99,13 @@ const yieldFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r(
 async function start(): Promise<void> {
   const loader = createLoader();
   const loadStartMs = performance.now();
+  installGlobalUiClickAudio();
 
   // Phase 1: Transfer & verify localStorage settings, IndexedDB gallery storage & preload storm audio
-  loader.setTarget(12, 'Caricamento dati locali e audio…');
+  loader.setTarget(12, t('loadAudio'));
   loader.tick(0.05);
   await Promise.all([hydrateSettings(), warmGalleryStorage(), preloadStormAudio()]);
-  loader.setTarget(20, 'Inizializzazione motore fisico…');
+  loader.setTarget(20, t('loadPhysics'));
   loader.tick(0.05);
   await yieldFrame();
 
@@ -100,7 +118,7 @@ async function start(): Promise<void> {
     setAssetTextureBudget(initProf.maxTextureSize, initProf.maxDetailTextureSize);
     setAssetAnisotropy(initProf.anisotropy);
   }
-  loader.setTarget(30, 'Costruzione mondo e veicoli…');
+  loader.setTarget(30, t('loadWorld'));
   loader.tick(0.05);
   await yieldFrame();
 
@@ -110,7 +128,7 @@ async function start(): Promise<void> {
   const wind = new WindSystem();
   const lighting = new LightingSystem(renderer, scene);
   const tornado = createTornado(scene, weather.env, wind);
-  loader.setTarget(34, 'Preparazione vegetazione e terreno…');
+  loader.setTarget(34, t('loadVeg'));
   loader.tick(0.05);
   await yieldFrame();
 
@@ -122,7 +140,7 @@ async function start(): Promise<void> {
   });
   const sky = createSky(renderer, weather);
   scene.background = sky.texture;
-  loader.setTarget(40, 'Configurazione meteo e ambiente…');
+  loader.setTarget(40, t('loadWeather'));
   loader.tick(0.05);
   await yieldFrame();
 
@@ -130,14 +148,16 @@ async function start(): Promise<void> {
   const lightning = new LightningSystem(scene);
   const particles = new ParticleSystem(scene, weather);
   const props = new EnvironmentProps(scene, seed, roads, weather, wind);
+  const traffic = new TrafficSystem(scene, roads, seed);
+  const tractors = new TractorSystem(scene, seed, roads, weather);
   const life = createWorldLife(scene);
-  loader.setTarget(44, 'Pipeline grafica e post-processing…');
+  loader.setTarget(44, t('loadPipeline'));
   loader.tick(0.05);
   await yieldFrame();
 
   postProcess = new PostProcessingPipeline(renderer, scene, camera);
   resize();
-  loader.setTarget(48, 'Assemblaggio veicolo…');
+  loader.setTarget(48, t('loadTruck'));
   loader.tick(0.05);
   await yieldFrame();
 
@@ -152,7 +172,7 @@ async function start(): Promise<void> {
 
   const physics = createPhysics(roads, world.origin, weather.env.wet, tornado.sampleVortex);
   const truck = createTruck(scene);
-  loader.setTarget(54, 'Preparazione strumenti e fotocamera…');
+  loader.setTarget(54, t('loadCam'));
   loader.tick(0.05);
   await yieldFrame();
   let suppressPointerLockPauseUntil = 0;
@@ -184,6 +204,8 @@ async function start(): Promise<void> {
     rainSystem.applyQuality(profile);
     particles.applyQuality(profile);
     props.applyQuality(profile);
+    traffic.applyQuality(profile);
+    tractors.applyQuality(profile);
     truck.applyQuality(profile);
     postProcess?.applyQuality(profile);
     resize();
@@ -203,12 +225,27 @@ async function start(): Promise<void> {
 
   const point = new THREE.Vector3();
   const fwdTmp = new THREE.Vector3();
+  const playerVelBuf = new THREE.Vector3();
+  const posCheckBuf = new THREE.Vector3();
+  const trafficImpBuf = new THREE.Vector3();
+  const trafficSepBuf = new THREE.Vector3();
+  const velOutBuf = { x: 0, y: 0, z: 0 };
+  const posOutBuf = { x: 0, y: 0, z: 0 };
+  const angOutBuf = { x: 0, y: 0, z: 0 };
+  const impactOutBuf: { intensity: number; material: ImpactMaterial } = { intensity: 0, material: 'structure' };
+  const smokePointsBuf: ParticleSmokeEmitter[] = [];
+  const tractorSmokePool: { x: number; y: number; z: number; intensity: number }[] = [];
+  const tractorClearFn = (tx: number, tz: number, margin?: number) => props.isClearOfStructures(tx, tz, margin);
+  const extraEmittersBuf = {
+    plowPoints: tractors.getPlowDustPoints(),
+    smokePoints: smokePointsBuf as readonly ParticleSmokeEmitter[],
+  };
   const gustTmp = { x: 0, z: 0 };
   const inputBuf = { throttle: 0, steer: 0, handbrake: false };
   const motionCtx: CameraMotionContext = { speed: 0, surface: 'field', windSpeed: 0, tornadoProximity: 0 };
   const blipsBuf: { bearing: number; distance: number; strong: boolean }[] = [];
   const blipItem = { bearing: 0, distance: 0, strong: false };
-  const twisterSoundBuf = { distance: 0, pan: 0 };
+  const twisterSoundBuf = { distance: 0, pan: 0, kind: '' };
   const groundSample = { height: 0, asphalt: 40, dirt: 40 };
   const groundAt = (cx: number, cz: number) => roads.sample(cx + world.origin.x, cz + world.origin.z, groundSample).height;
   const soundSceneBuf = {
@@ -228,8 +265,23 @@ async function start(): Promise<void> {
   const WHEEL_OFF_X = [-0.7, 0.7] as const;
 
   const rig = createRig(camera, renderer.domElement);
-  const x0 = roads.line(0, 0, 0);
-  physics.place(x0, 0, Math.atan(roads.line(0, 0, 1) - x0));
+  const fixedSpawn = new URLSearchParams(location.search).has('fixedspawn');
+  const spawnPose = fixedSpawn
+    ? (() => {
+        const yaw = Math.atan2(roads.line(0, 0, 2) - roads.line(0, 0, -2), 4);
+        const laneOffset = 2.15;
+        return {
+          x: roads.line(0, 0, 0) - Math.cos(yaw) * laneOffset,
+          z: Math.sin(yaw) * laneOffset,
+          yaw,
+        };
+      })()
+    : roads.pickRandomSpawn();
+  // Rebase floating origin cleanly near the randomized spawn for crisp full-precision rendering from frame 1
+  world.origin.x = Math.round(spawnPose.x / 512) * 512;
+  world.origin.z = Math.round(spawnPose.z / 512) * 512;
+  physics.place(spawnPose.x - world.origin.x, spawnPose.z - world.origin.z, spawnPose.yaw);
+  wheat.trail.recentre(spawnPose.x, spawnPose.z);
 
   if (new URLSearchParams(location.search).has('debug')) {
     (window as unknown as Record<string, unknown>).__steppaDebug = {
@@ -240,10 +292,13 @@ async function start(): Promise<void> {
         speed: physics.state.speed,
         activeColliders: physics.activePropColliderCount,
         totalColliders: props.colliders.length,
+        trafficCount: traffic.activeCount,
+        tractorCount: tractors.getColliders().length >> 1,
         loaderActive: loader.active,
         stormAudioLoaded: !!sound?.stormLoaded,
         windAudioLoaded: !!sound?.windLoaded,
         carAudioLoaded: !!sound?.carLoaded,
+        impactAudioLoaded: !!sound?.impactAudioLoaded,
         engineTelemetry: sound?.engineTelemetry ?? null,
         audioOutput: getAudioOutputRms(),
         angvel: physics.angvelMag,
@@ -256,6 +311,7 @@ async function start(): Promise<void> {
         physics.place(wx - world.origin.x, wz - world.origin.z, yaw);
       },
       getColliders: () => props.colliders,
+      getSigns: () => props.getSignStates().map((s) => ({ wx: s.wx, wz: s.wz, knocked: s.knocked, pitch: Number(s.pitch.toFixed(2)), kind: s.kind })),
       findField: (targetType: number, startX: number, startZ: number) => {
         for (let r = 20; r <= 700; r += 16) {
           for (let a = 0; a < 24; a++) {
@@ -275,7 +331,7 @@ async function start(): Promise<void> {
   const twister = () => {
     const f = camera.getWorldDirection(fwdTmp);
     weather.supercell();
-    say(tornado.spawn(world.origin.x + camera.position.x, world.origin.z + camera.position.z, Math.atan2(f.x, f.z), true));
+    say(translateTornadoLabel(tornado.spawn(world.origin.x + camera.position.x, world.origin.z + camera.position.z, Math.atan2(f.x, f.z), true)));
   };
 
   // Randomize initial tornado creation delay once storm clouds roll in
@@ -293,12 +349,14 @@ async function start(): Promise<void> {
     },
     onToggleLights: () => {
       const on = truck.toggleHeadlights();
-      say(on ? 'Fari accesi' : 'Fari spenti');
+      say(on ? t('lightsOn') : t('lightsOff'));
       return on;
     },
     onResetTruck: () => {
       fwdTmp.set(0, 0, 1).applyQuaternion(physics.rotation);
-      physics.place(physics.position.x, physics.position.z, Math.atan2(fwdTmp.x, fwdTmp.z));
+      const rx = Number.isFinite(physics.position.x) ? physics.position.x : 0;
+      const rz = Number.isFinite(physics.position.z) ? physics.position.z : 0;
+      physics.place(rx, rz, Math.atan2(fwdTmp.x, fwdTmp.z));
     },
     onTogglePhoto: () => {
       film.openPhoto(camera);
@@ -409,7 +467,7 @@ async function start(): Promise<void> {
     if (menu.visible) {
       if ((code === tabCode || code === 'Tab') && film.gallery.open) {
         e.preventDefault();
-        film.gallery.toggle();
+        if (!e.repeat) film.gallery.toggle();
       }
       return;
     }
@@ -456,13 +514,15 @@ async function start(): Promise<void> {
     } else if (code === bound('KeyL')) {
       if (!e.repeat) {
         const on = truck.toggleHeadlights();
-        say(on ? 'Fari accesi' : 'Fari spenti');
+        say(on ? t('lightsOn') : t('lightsOff'));
       }
       handled = true;
     } else if (code === bound('KeyR')) {
       if (!e.repeat) {
         fwdTmp.set(0, 0, 1).applyQuaternion(physics.rotation);
-        physics.place(physics.position.x, physics.position.z, Math.atan2(fwdTmp.x, fwdTmp.z));
+        const rx = Number.isFinite(physics.position.x) ? physics.position.x : 0;
+        const rz = Number.isFinite(physics.position.z) ? physics.position.z : 0;
+        physics.place(rx, rz, Math.atan2(fwdTmp.x, fwdTmp.z));
       }
       handled = true;
     } else if (
@@ -475,10 +535,12 @@ async function start(): Promise<void> {
       handled = true;
     } else if (code === 'F3') {
       e.preventDefault();
-      dbgVisible = !dbgVisible;
-      dbg.hidden = !dbgVisible;
-      frames = 0;
-      since = performance.now();
+      if (!e.repeat) {
+        dbgVisible = !dbgVisible;
+        dbg.hidden = !dbgVisible;
+        frames = 0;
+        since = performance.now();
+      }
       handled = true;
     }
 
@@ -491,14 +553,14 @@ async function start(): Promise<void> {
         settings.quality = prof.level;
         settings.autoQuality = false;
         saveSettings();
-        say(`Qualità: ${prof.name}`);
+        say(`${t('qualityToast')}: ${translateQuality(prof.name)}`);
       } else if (code === 'KeyN') {
         weather.next();
-        say(weather.name);
+        say(translateWeather(weather.name));
       } else if (code === 'KeyT') {
         weather.nextHour();
         weather.update(0);
-        say(weather.hourName);
+        say(translateHour(weather.hourName));
       }
     }
     keys.add(code);
@@ -516,26 +578,46 @@ async function start(): Promise<void> {
   const local = new THREE.Vector3();
 
   // Kick off initial terrain & props streaming gently across yielded frames so the loader stays buttery-smooth
-  world.update(x0, 0, 2);
+  world.update(spawnPose.x, spawnPose.z, 2);
   await yieldFrame();
-  props.update(0, x0, 0, world.origin);
+  props.update(0, spawnPose.x, spawnPose.z, world.origin);
   physics.syncPropColliders(props.colliders, props.collidersVersion);
   await yieldFrame();
 
   // Smart 75 FPS cap:
   // - On <= 78 Hz monitors (including 60Hz & 75Hz), run 100% natively at hardware VSync with ZERO skipped frames!
-  // - Only engage phase-accumulating 75 FPS throttling on high-refresh monitors (> 78 Hz, e.g. 90/120/144/165Hz).
+  // - Only engage phase-accumulating 75 FPS throttling on high-refresh monitors (> 78 Hz, e.g. 90/120/144/165/240/360Hz).
   const MAX_FPS = 75;
   const MIN_FRAME_MS = 1000 / MAX_FPS;
   let nextRenderMs = 0;
   let lastRafNow = 0;
   let rafEmaMs = 13.33;
   let rafSamples = 0;
+  let curVx = 0;
+  let curVy = 0;
+  let curVz = 0;
+  const onSignImpact = (intensity: number) => {
+    playImpact(intensity, 'sign');
+    // Subtle 4% momentum bleed when shearing a thin steel sign post (realistic feel, never stops the truck!)
+    curVx *= 0.96;
+    curVz *= 0.96;
+    velOutBuf.x = curVx;
+    velOutBuf.y = curVy;
+    velOutBuf.z = curVz;
+    physics.vehicle.chassis().setLinvel(velOutBuf, true);
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      keys.clear();
+      nextRenderMs = 0;
+      lastRafNow = 0;
+    }
+  });
 
   renderer.setAnimationLoop((now) => {
     if (lastRafNow > 0) {
       const rawGap = now - lastRafNow;
-      if (rawGap > 2.5 && rawGap < 40) {
+      if (rawGap > 1.0 && rawGap < 40 && (rafSamples < 8 || rawGap <= rafEmaMs * 1.45)) {
         rafEmaMs = rafSamples < 6 ? rawGap : rafEmaMs + (rawGap - rafEmaMs) * 0.08;
         rafSamples++;
       }
@@ -592,10 +674,12 @@ async function start(): Promise<void> {
       rig.shift(shiftX, shiftZ);
       film.shift(shiftX, shiftZ);
       particles.shift(shiftX, shiftZ);
+      traffic.shift(shiftX, shiftZ);
+      tractors.shift(shiftX, shiftZ);
     }
 
-    const wx = world.origin.x + physics.position.x;
-    const wz = world.origin.z + physics.position.z;
+    let wx = world.origin.x + physics.position.x;
+    let wz = world.origin.z + physics.position.z;
 
     // Update weather & wind field before rendering systems
     weather.update(dt);
@@ -607,9 +691,10 @@ async function start(): Promise<void> {
         bearing = Math.random() * Math.PI * 2;
         warning = 12 + Math.random() * 14;
         calm = warning;
-        sound?.radio(`Attenzione, cella in rotazione a ${RADIO_DIRS[Math.round(bearing / (Math.PI / 4)) % 8]}.`);
+        const dirs = RADIO_DIRECTIONS[getLang()];
+        sound?.radio(`${t('radioAlert')} ${dirs[Math.round(bearing / (Math.PI / 4)) % 8]}.`);
       } else {
-        say(tornado.spawn(wx, wz, -bearing));
+        say(translateTornadoLabel(tornado.spawn(wx, wz, -bearing)));
         warning = 0;
         calm = 35 + Math.random() * 55;
       }
@@ -628,7 +713,227 @@ async function start(): Promise<void> {
     }
     weather.setTornadoProximity(tornadoProx);
 
+    // Stream terrain chunks gently (2/frame during loading so compositor wind stays fluid!), props & Rapier3D colliders
+    world.update(wx, wz, loader.active ? 2 : 1);
+    props.update(dt, wx, wz, world.origin);
+    physics.syncPropColliders(props.colliders, props.collidersVersion);
+
+    // Check loader readiness before heavy simulation/WebGL rendering so GPU compositor keeps loading animations 100% fluid!
+    const loadAssets = loader.active ? getAssetLoadProgress() : null;
+    const loadTerrain = loader.active ? world.getLoadProgress() : null;
+    const loadWorldReady = Boolean(loader.active && loadAssets!.ratio >= 0.99 && loadTerrain!.coreReady && wheat.ready);
+
+    // Run traffic, farm tractors, vehicle collisions & sign impacts BEFORE vehicle/camera rendering (ZERO 1-frame collision lag!)
+    const trailDxPre = wx - lastTrailX;
+    const trailDzPre = wz - lastTrailZ;
+    const trailNeedsStamp = Number.isNaN(trailDxPre) || trailDxPre * trailDxPre + trailDzPre * trailDzPre >= 0.09;
+    if (trailNeedsStamp) wheat.trail.recentre(wx, wz);
+
+    if (!loader.active || loadWorldReady) {
+      const chassis = physics.vehicle.chassis();
+      const lv = chassis.linvel();
+      curVx = Number.isFinite(lv.x) ? lv.x : 0;
+      curVy = Number.isFinite(lv.y) ? lv.y : 0;
+      curVz = Number.isFinite(lv.z) ? lv.z : 0;
+      playerVelBuf.set(curVx, curVy, curVz);
+
+      traffic.update(dt, world.origin, physics.position, playerVelBuf, weather, tornado.sampleVortex, camera.position);
+      if (dt > 0) {
+        const trT = chassis.translation();
+        posCheckBuf.set(trT.x, trT.y, trT.z);
+        fwdTmp.set(0, 0, 1).applyQuaternion(physics.rotation);
+        const playerYaw = Math.atan2(fwdTmp.x, fwdTmp.z);
+        trafficImpBuf.set(0, 0, 0);
+        trafficSepBuf.set(0, 0, 0);
+        let speedMutated = false;
+
+        if (traffic.resolvePlayerCollision(posCheckBuf, playerYaw, playerVelBuf, trafficImpBuf, trafficSepBuf)) {
+          // 1. Clean clamped positional separation (prevents overlap/sticking without artificial bounce)
+          let sepX = Number.isFinite(trafficSepBuf.x) ? trafficSepBuf.x : 0;
+          let sepZ = Number.isFinite(trafficSepBuf.z) ? trafficSepBuf.z : 0;
+          const sepMag = Math.hypot(sepX, sepZ);
+          if (sepMag > 1e-4) {
+            if (sepMag > 0.45) {
+              const s = 0.45 / sepMag;
+              sepX *= s;
+              sepZ *= s;
+            }
+            posOutBuf.x = trT.x + sepX;
+            posOutBuf.y = trT.y;
+            posOutBuf.z = trT.z + sepZ;
+            chassis.setTranslation(posOutBuf, true);
+            physics.position.x += sepX;
+            physics.position.z += sepZ;
+          }
+
+          // 2. Realistic inelastic momentum exchange (no rubber-ball bounce, never launches upward)
+          let impX = Number.isFinite(trafficImpBuf.x) ? trafficImpBuf.x : 0;
+          let impY = Number.isFinite(trafficImpBuf.y) ? THREE.MathUtils.clamp(trafficImpBuf.y, -1.5, 2.0) : 0;
+          let impZ = Number.isFinite(trafficImpBuf.z) ? trafficImpBuf.z : 0;
+          const impHoriz = Math.hypot(impX, impZ);
+          if (impHoriz > 18) {
+            const s = 18 / impHoriz;
+            impX *= s;
+            impZ *= s;
+          }
+          curVx += impX;
+          curVy += impY;
+          curVz += impZ;
+          const totalHoriz = Math.hypot(curVx, curVz);
+          if (totalHoriz > 44) {
+            const s = 44 / totalHoriz;
+            curVx *= s;
+            curVz *= s;
+          }
+          velOutBuf.x = curVx;
+          velOutBuf.y = curVy;
+          velOutBuf.z = curVz;
+          chassis.setLinvel(velOutBuf, true);
+          speedMutated = true;
+
+          // 3. Gentle, controllable yaw deflection from off-axis lateral impact component
+          if (impHoriz > 1.5) {
+            const preFwdSpeed = playerVelBuf.x * fwdTmp.x + playerVelBuf.z * fwdTmp.z;
+            const leverSign = preFwdSpeed < -0.8 ? -1 : 1;
+            const yawTorque = leverSign * (fwdTmp.z * impX - fwdTmp.x * impZ);
+            const yawKick = THREE.MathUtils.clamp(yawTorque * 0.032, -0.42, 0.42);
+            const av = chassis.angvel();
+            angOutBuf.x = Number.isFinite(av.x) ? av.x : 0;
+            angOutBuf.y = THREE.MathUtils.clamp((Number.isFinite(av.y) ? av.y : 0) + yawKick, -1.8, 1.8);
+            angOutBuf.z = Number.isFinite(av.z) ? av.z : 0;
+            chassis.setAngvel(angOutBuf, true);
+          }
+
+          // 4. Vehicle-to-vehicle crash sound scaled by physical impact impulse
+          if (impHoriz > 1.05) {
+            playImpact(THREE.MathUtils.clamp((impHoriz - 0.8) / 11.0, 0.16, 1.0), 'vehicle');
+          }
+        }
+
+        tractors.update(dt, world.origin, physics.position, weather, tornado.sampleVortex, wheat.trail, tractorClearFn);
+
+        // Lightweight tangible OBB collision + clean MTV separation & inelastic thud against farm tractors & rear plows
+        const tCols = tractors.getColliders();
+        const tr = chassis.translation();
+        let curPx = tr.x;
+        const curPy = tr.y;
+        let curPz = tr.z;
+        let totalPushX = 0;
+        let totalPushZ = 0;
+        let velChanged = false;
+        let maxTractorImpact = 0;
+        for (let ci = 0; ci < tCols.length; ci++) {
+          const c = tCols[ci]!;
+          if (Math.abs(curPy - c.y) > c.hy + 1.1) continue;
+          const dx = curPx - c.x;
+          const dz = curPz - c.z;
+          const cosY = Math.cos(c.yaw);
+          const sinY = Math.sin(c.yaw);
+          // Inverse Ry(yaw) world->local: local +X=(cosY,0,-sinY), local +Z=(sinY,0,cosY)
+          const lx = dx * cosY - dz * sinY;
+          const lz = dx * sinY + dz * cosY;
+          const rx = c.hx + 1.15;
+          const rz = c.hz + 1.15;
+          if (Math.abs(lx) < rx && Math.abs(lz) < rz) {
+            const penX = rx - Math.abs(lx);
+            const penZ = rz - Math.abs(lz);
+            let nx = 0;
+            let nz = 0;
+            let pen = 0;
+            if (penX < penZ) {
+              const s = lx >= 0 ? 1 : -1;
+              nx = s * cosY;
+              nz = -s * sinY;
+              pen = penX;
+            } else {
+              const s = lz >= 0 ? 1 : -1;
+              nx = s * sinY;
+              nz = s * cosY;
+              pen = penZ;
+            }
+            const push = Math.min(pen * 0.9, 0.45);
+            curPx += nx * push;
+            curPz += nz * push;
+            totalPushX += nx * push;
+            totalPushZ += nz * push;
+
+            const vn = curVx * nx + curVz * nz;
+            if (vn < 0) {
+              const bounce = Math.min(18, -vn * 1.08);
+              curVx += nx * bounce;
+              curVz += nz * bounce;
+              if (bounce > maxTractorImpact) maxTractorImpact = bounce;
+              velChanged = true;
+            }
+          }
+        }
+        const pushMag = Math.hypot(totalPushX, totalPushZ);
+        if (pushMag > 1e-4 && Number.isFinite(pushMag)) {
+          if (pushMag > 0.55) {
+            const k = 0.55 / pushMag;
+            totalPushX *= k;
+            totalPushZ *= k;
+          }
+          posOutBuf.x = tr.x + totalPushX;
+          posOutBuf.y = tr.y;
+          posOutBuf.z = tr.z + totalPushZ;
+          chassis.setTranslation(posOutBuf, true);
+          physics.position.x += totalPushX;
+          physics.position.z += totalPushZ;
+        }
+        if (velChanged && Number.isFinite(curVx) && Number.isFinite(curVz)) {
+          const totalHoriz = Math.hypot(curVx, curVz);
+          if (totalHoriz > 44) {
+            const s = 44 / totalHoriz;
+            curVx *= s;
+            curVz *= s;
+          }
+          velOutBuf.x = curVx;
+          velOutBuf.y = curVy;
+          velOutBuf.z = curVz;
+          chassis.setLinvel(velOutBuf, true);
+          speedMutated = true;
+          if (maxTractorImpact > 1.05) {
+            playImpact(THREE.MathUtils.clamp((maxTractorImpact - 0.8) / 11.0, 0.16, 1.0), 'vehicle');
+          }
+        }
+
+        // Static structures, poles, trees, fences, barrels, crates, hay bales & heavy landings
+        if (physics.consumeImpact(impactOutBuf)) {
+          playImpact(impactOutBuf.intensity, impactOutBuf.material);
+        }
+
+        // Refresh world coords post-separation before sign impacts, tire tracks & rendering
+        wx = world.origin.x + physics.position.x;
+        wz = world.origin.z + physics.position.z;
+
+        // Knockable roadside signs: bend/snap cleanly away from the pickup with the real sign-hit audio!
+        props.updateSignImpacts(dt, wx, wz, playerYaw, curVx, curVz, onSignImpact);
+        if (speedMutated) {
+          physics.state.speed = curVx * fwdTmp.x + curVz * fwdTmp.z;
+        }
+      } else {
+        tractors.update(0, world.origin, physics.position, weather, tornado.sampleVortex, wheat.trail, tractorClearFn);
+      }
+    }
+
+    // Stamp tire tracks / flattened wheat & sunflowers only when grounded and moved >= 30 cm (< 0.6 texel -> identical continuous track, 2x less CPU!)
+    if (trailNeedsStamp) {
+      lastTrailX = wx;
+      lastTrailZ = wz;
+      if (physics.state.grounded) {
+        for (let zi = 0; zi < WHEEL_OFF_Z.length; zi++) {
+          for (let xi = 0; xi < WHEEL_OFF_X.length; xi++) {
+            point.set(WHEEL_OFF_X[xi]!, 0, WHEEL_OFF_Z[zi]!).applyQuaternion(physics.rotation);
+            wheat.trail.stamp(wx + point.x, wz + point.z, 0.72);
+          }
+        }
+      }
+      wheat.trail.flush();
+    }
+
     // Update vehicle, headlights, wipers, dashboard speedometer (cab-only GPU upload!), camera rig & camcorder
+    // Runs AFTER all collision separation so truck mesh, headlights & camera have ZERO 1-frame clipping lag!
     const cab = film.up ? film.view === 'cab' : rig.view === 'cab';
     truck.update(physics, dt, weather, wind, inputBuf, sound?.engineTelemetry ?? null, cab);
     const gust = tornado.wind(physics.position.x, physics.position.z, gustTmp);
@@ -646,47 +951,51 @@ async function start(): Promise<void> {
     touchMoveBuf.throttle = uiSuspended ? 0 : touch.throttle;
     touchMoveBuf.steer = uiSuspended ? 0 : touch.steer;
     film.update(camera, truck.root, keys, dt, groundAt, touchMoveBuf);
-    life.update(dt, camera, world.origin, physics.position.y, weather.night, weather.rain);
-
-    // Stream terrain chunks gently (2/frame during loading so compositor wind stays fluid!), props & Rapier3D colliders
-    world.update(wx, wz, loader.active ? 2 : 1);
-    props.update(dt, wx, wz, world.origin);
-    physics.syncPropColliders(props.colliders, props.collidersVersion);
-
-    // Stamp tire tracks / flattened wheat & sunflowers only when grounded and moved >= 30 cm (< 0.6 texel -> identical continuous track, 2x less CPU!)
-    const trailDx = wx - lastTrailX;
-    const trailDz = wz - lastTrailZ;
-    if (Number.isNaN(trailDx) || trailDx * trailDx + trailDz * trailDz >= 0.09) {
-      lastTrailX = wx;
-      lastTrailZ = wz;
-      wheat.trail.recentre(wx, wz);
-      if (physics.state.grounded) {
-        for (let zi = 0; zi < WHEEL_OFF_Z.length; zi++) {
-          for (let xi = 0; xi < WHEEL_OFF_X.length; xi++) {
-            point.set(WHEEL_OFF_X[xi]!, 0, WHEEL_OFF_Z[zi]!).applyQuaternion(physics.rotation);
-            wheat.trail.stamp(wx + point.x, wz + point.z, 0.72);
-          }
-        }
-      }
-      wheat.trail.flush();
-    }
+    life.update(dt, camera, world.origin, physics.position.y, weather.night, weather.rain, wind);
 
     // Feed truck headlight cone to wheat, sunflowers & rain shaders
     const hl = truck.telemetry;
     wheat.setHeadlights(hl.headlightPos, hl.headlightDir, hl.headlightPower);
     rainSystem.setHeadlights(hl.headlightPos, hl.headlightDir, hl.headlightPower);
-    wheat.update(camera, world.origin);
-
-    // Check loader readiness before heavy WebGL rendering so GPU compositor keeps loading animations 100% fluid!
-    const loadAssets = loader.active ? getAssetLoadProgress() : null;
-    const loadTerrain = loader.active ? world.getLoadProgress() : null;
-    const loadWorldReady = Boolean(loader.active && loadAssets!.ratio >= 0.99 && loadTerrain!.coreReady && wheat.ready);
+    wheat.update(camera, world.origin, props.structureBounds);
 
     // Atmospheric weather effects, lightning, particles & dynamic lighting/IBL/shadows
     if (!loader.active || loadWorldReady) {
+      smokePointsBuf.length = 0;
+      const tSmoke = traffic.damagedSmokePoints;
+      for (let si = 0; si < tSmoke.length; si++) smokePointsBuf.push(tSmoke[si]!);
+      const trSmoke = tractors.getSmokePoints();
+      let poolIdx = 0;
+      for (let si = 0; si < trSmoke.length; si++) {
+        const s = trSmoke[si]!;
+        if (!s.active) continue;
+        let slot = tractorSmokePool[poolIdx];
+        if (!slot) {
+          slot = { x: 0, y: 0, z: 0, intensity: 0.9 };
+          tractorSmokePool.push(slot);
+        }
+        slot.x = s.x;
+        slot.y = s.y;
+        slot.z = s.z;
+        slot.intensity = 0.9;
+        smokePointsBuf.push(slot);
+        poolIdx++;
+      }
+      extraEmittersBuf.plowPoints = tractors.getPlowDustPoints();
+
       lightning.update(dt, camera, sky.cell, weather);
       rainSystem.update(weather, dt);
-      particles.update(dt, physics.position, physics.state.speed, physics.state.surface, hl, weather, wind, groundAt);
+      particles.update(
+        dt,
+        physics.position,
+        physics.state.speed,
+        physics.state.surface,
+        hl,
+        weather,
+        wind,
+        groundAt,
+        extraEmittersBuf,
+      );
       lighting.update(dt, weather, physics.position);
       sky.render(camera, world.origin, dt);
     }
@@ -709,6 +1018,7 @@ async function start(): Promise<void> {
       blipsBuf.push(blipItem);
       twisterSoundBuf.distance = distance;
       twisterSoundBuf.pan = Math.sin(b - heading);
+      twisterSoundBuf.kind = tornado.info?.kindName ?? 'Cono';
       twisterSound = twisterSoundBuf;
 
       const tInfo = tornado.info;
@@ -782,12 +1092,12 @@ async function start(): Promise<void> {
       const pct = 54 + assets.ratio * 16 + terrain.ratio * 18 + vegRatio * 6 + warmRatio * 6;
       const phaseMsg =
         assets.ratio < 0.99
-          ? 'Caricamento texture e modelli…'
+          ? t('loadAssets')
           : !terrain.coreReady
-          ? 'Generazione terreno…'
+          ? t('loadTerrain')
           : !wheat.ready
-          ? 'Preparazione campi e vegetazione…'
-          : 'Compilazione atmosfera e shader…';
+          ? t('loadFields')
+          : t('loadShaders');
       loader.setTarget(pct, phaseMsg);
 
       const timedOut = now - loadStartMs > 10000;
@@ -812,11 +1122,11 @@ async function start(): Promise<void> {
         dbg.textContent =
           `FPS ${fps} / ${hz}Hz (${qualityManager.frameTimeMs.toFixed(1)} ms)\n` +
           `Draw call ${postProcess!.sceneCalls} | Tris ${Math.round(postProcess!.sceneTriangles / 1000)}k\n` +
-          `Qualità ${prof.name}${qualityManager.auto ? ' (Auto)' : ''}\n` +
-          `Particelle ${particles.count}\n` +
-          `${weather.name}, ${weather.hourName}\n` +
-          `Vento ${Math.round(windSpeed * 3.6)} km/h | Fondo ${physics.state.surface}\n` +
-          `Posizione ${wx.toFixed(0)}, ${wz.toFixed(0)} | Seed ${seed}`;
+          `${t('dbgQuality')} ${translateQuality(prof.name)}${qualityManager.auto ? ` (${t('dbgAuto')})` : ''}\n` +
+          `${t('dbgParticles')} ${particles.count}\n` +
+          `${translateWeather(weather.name)}, ${translateHour(weather.hourName)}\n` +
+          `${t('dbgWind')} ${Math.round(windSpeed * 3.6)} km/h | ${t('dbgSurface')} ${physics.state.surface}\n` +
+          `${t('dbgPos')} ${wx.toFixed(0)}, ${wz.toFixed(0)} | Seed ${seed}`;
         frames = 0;
         since = now;
       }

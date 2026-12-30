@@ -1,69 +1,5 @@
-<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>STEPPA</title><meta name="theme-color" content="#141618"><link rel="manifest" href="./manifest.webmanifest"><link rel="icon" type="image/svg+xml" href="./favicon.svg"><link rel="icon" type="image/png" sizes="64x64" href="./favicon.png"><link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
-<style>html,body{margin:0;overflow:hidden;background:#111;overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}canvas{display:block;touch-action:none}#dbg{position:fixed;top:14px;right:14px;padding:10px 14px;border-radius:12px;background:#17191bb0;backdrop-filter:blur(8px);color:#e6e1d6;font:13px system-ui;white-space:pre;z-index:12}#toast{position:fixed;left:50%;bottom:66px;transform:translateX(-50%);z-index:25;padding:9px 18px;border-radius:99px;background:#17191bd8;border:1px solid #e8a33d55;backdrop-filter:blur(10px);color:#e6e1d6;font:300 13px/1.2 ui-rounded,"Nunito",system-ui,sans-serif;letter-spacing:.04em;opacity:0;transition:opacity .22s ease;pointer-events:none;box-shadow:0 8px 24px #0006}</style></head>
-<body>
-<div id="loader" role="status" aria-live="polite">
-  <div class="ld-wind" aria-hidden="true">
-    <i class="lw-streak lw-1"></i>
-    <i class="lw-streak lw-2"></i>
-    <i class="lw-streak lw-3"></i>
-    <i class="lw-streak lw-4"></i>
-    <i class="lw-streak lw-5"></i>
-  </div>
-  <div class="ld-inner">
-    <div class="ld-head">
-      <svg class="ld-radar" viewBox="0 0 44 44" aria-hidden="true">
-        <circle cx="22" cy="22" r="19" class="lr-ring"/>
-        <circle cx="22" cy="22" r="12" class="lr-ring lr-inner"/>
-        <circle cx="22" cy="22" r="5" class="lr-ring lr-inner"/>
-        <path d="M22 3v38M3 22h38" class="lr-axis"/>
-        <g class="lr-sweep">
-          <path d="M22 22 L22 3 A19 19 0 0 1 38.45 12.5 Z" class="lr-wedge"/>
-          <line x1="22" y1="22" x2="22" y2="3" class="lr-beam"/>
-        </g>
-        <circle cx="29.5" cy="14.5" r="2.1" class="lr-blip"/>
-        <circle cx="22" cy="22" r="1.6" class="lr-dot"/>
-      </svg>
-      <h1>STEPPA</h1>
-    </div>
-    <div class="ld-bar"><i id="ld-fill"></i></div>
-    <div class="ld-meta"><span id="ld-msg">Caricamento dati locali…</span><span id="ld-pct">0%</span></div>
-    <div class="ld-sub"><i class="ld-pulse"></i><span>Stazione meteo · 1004 hPa · Pianure centrali</span></div>
-  </div>
-  <div class="ld-horizon" aria-hidden="true">
-    <svg class="lh-base" viewBox="0 0 800 72" preserveAspectRatio="xMidYMax slice">
-      <line x1="0" y1="71" x2="800" y2="71" class="lh-line"/>
-    </svg>
-    <svg class="lh-layer lh-a" viewBox="0 0 800 72" preserveAspectRatio="xMidYMax slice">
-      <path d="M76 71 Q79 51 85 33 M81 42 Q85 38 86 32 M82 48 Q79 44 80 39 M352 71 Q356 52 362 35 M358 43 Q362 39 363 34 M357 49 Q354 45 355 41 M412 71 Q417 48 424 28 M420 37 Q424 33 425 27 M418 44 Q422 40 423 35 M696 71 Q701 46 709 25 M705 34 Q709 30 710 24 M703 41 Q707 37 708 32"/>
-    </svg>
-    <svg class="lh-layer lh-b" viewBox="0 0 800 72" preserveAspectRatio="xMidYMax slice">
-      <path d="M94 71 Q99 47 107 26 M102 36 Q107 32 108 25 M101 43 Q105 39 106 34 M372 71 Q377 46 385 24 M381 33 Q385 29 386 23 M379 40 Q383 36 384 31 M432 71 Q435 55 441 40 M437 47 Q441 44 442 39 M716 71 Q720 52 726 36 M722 44 Q726 40 727 35"/>
-    </svg>
-    <svg class="lh-layer lh-c" viewBox="0 0 800 72" preserveAspectRatio="xMidYMax slice">
-      <path d="M114 71 Q117 54 123 39 M119 46 Q123 43 124 38 M392 71 Q396 50 403 31 M399 40 Q403 36 404 30 M397 46 Q394 42 395 37 M676 71 Q680 51 687 34 M683 42 Q687 38 688 33"/>
-    </svg>
-  </div>
-</div>
-<div id="rotate-overlay" role="dialog" aria-live="polite" aria-label="Ruota il telefono in orizzontale">
-  <div class="ro-card">
-    <div class="ro-anim" aria-hidden="true">
-      <svg class="ro-arc" viewBox="0 0 120 120">
-        <path d="M90 42 A36 36 0 0 1 78 90"/>
-        <path d="M84 85 L77 91 L76 82"/>
-      </svg>
-      <svg class="ro-phone" viewBox="0 0 64 96">
-        <rect x="10" y="6" width="44" height="84" rx="9" class="rp-body"/>
-        <rect x="15" y="15" width="34" height="62" rx="3" class="rp-screen"/>
-        <line x1="27" y1="10.5" x2="37" y2="10.5" class="rp-spk"/>
-        <circle cx="32" cy="83.5" r="2.2" class="rp-home"/>
-      </svg>
-    </div>
-    <h2>Ruota il telefono</h2>
-    <p>Gira lo schermo in orizzontale per guidare al meglio.</p>
-  </div>
-</div>
-<div id="dbg" hidden></div><div id="toast"></div><script type="module" src="/src/main.ts"></script></body></html>
-<style>
+<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>DOPPLER</title><meta name="theme-color" content="#141618"><link rel="manifest" href="./manifest.webmanifest"><link rel="icon" type="image/svg+xml" href="./favicon.svg"><link rel="icon" type="image/png" sizes="64x64" href="./favicon.png"><link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+<style>html,body{margin:0;overflow:hidden;background:#111;overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}canvas{display:block;touch-action:none}#dbg{position:fixed;top:14px;right:14px;padding:10px 14px;border-radius:12px;background:#17191bb0;backdrop-filter:blur(8px);color:#e6e1d6;font:13px system-ui;white-space:pre;z-index:12}#toast{position:fixed;left:50%;bottom:66px;transform:translateX(-50%);z-index:25;padding:9px 18px;border-radius:99px;background:#17191bd8;border:1px solid #e8a33d55;backdrop-filter:blur(10px);color:#e6e1d6;font:300 13px/1.2 ui-rounded,"Nunito",system-ui,sans-serif;letter-spacing:.04em;opacity:0;transition:opacity .22s ease;pointer-events:none;box-shadow:0 8px 24px #0006}
 #finder{position:fixed;inset:0;pointer-events:none;color:#e6e1d6;font:15px ui-monospace,Consolas,monospace;text-shadow:0 1px 4px #000a}
 #finder[hidden],#gallery[hidden]{display:none}
 #finder svg{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:#e6e1d6;stroke-width:1.5px}
@@ -89,8 +25,6 @@
 #gallery video{width:100%;border-radius:10px}#gallery p{display:flex;justify-content:space-between;margin:10px 4px 0}
 #gallery b{color:#e8a33d}#gallery b i{color:#555;font-style:normal}
 #gallery a,#gallery button{color:inherit;background:#ffffff14;border:0;border-radius:99px;padding:7px 16px;font:inherit;text-decoration:none;cursor:pointer}
-</style>
-<style>
 body{font-family:ui-rounded,"Nunito",system-ui,sans-serif;color:#e6e1d6}
 #menu{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:8px;padding:max(20px,env(safe-area-inset-top)) 8vw max(20px,env(safe-area-inset-bottom));overflow:auto;touch-action:pan-y;background:linear-gradient(90deg,#141618e6,#14161800 70%);animation:in .2s;z-index:20}
 #menu[hidden],#hud[hidden]{display:none}@keyframes in{from{opacity:0}}
@@ -139,7 +73,9 @@ button.back:hover svg{transform:translateX(-2px)}
 #menu input[type=range]{width:168px;accent-color:#e8a33d;cursor:pointer;touch-action:pan-x}
 #gallery{z-index:22}
 #loader{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;padding:0 8vw;background:radial-gradient(circle at 78% 26%,#22262b 0%,#141618 58%,#101214 100%);color:#e6e1d6;opacity:1;overflow:hidden;transition:opacity .55s ease,visibility .55s ease}
+#loader[hidden]{display:none}
 #loader.done{opacity:0;visibility:hidden;pointer-events:none}
+#loader.done *{animation:none!important;will-change:auto}
 #loader .ld-wind{position:absolute;inset:0;pointer-events:none;overflow:hidden;contain:strict}
 #loader .lw-streak{position:absolute;left:0;height:1.5px;border-radius:99px;background:linear-gradient(90deg,transparent 0%,#e6e1d636 35%,#e6e1d652 60%,transparent 100%);will-change:transform;transform:translate3d(-45vw,0,0)}
 #loader .lw-1{top:18%;width:34vw;animation:ldWindGlide 5.2s linear -1.2s infinite}
@@ -293,4 +229,67 @@ body.is-mobile #menu .opt-row button{font-size:14px;padding:6px 12px;flex-shrink
   body.is-mobile #menu section.opt-list{padding:10px 14px}
   body.is-mobile #menu .opt-row{min-height:36px;font-size:15px}
 }
-</style>
+</style></head>
+<body>
+<div id="loader" role="status" aria-live="polite">
+  <div class="ld-wind" aria-hidden="true">
+    <i class="lw-streak lw-1"></i>
+    <i class="lw-streak lw-2"></i>
+    <i class="lw-streak lw-3"></i>
+    <i class="lw-streak lw-4"></i>
+    <i class="lw-streak lw-5"></i>
+  </div>
+  <div class="ld-inner">
+    <div class="ld-head">
+      <svg class="ld-radar" viewBox="0 0 44 44" aria-hidden="true">
+        <circle cx="22" cy="22" r="19" class="lr-ring"/>
+        <circle cx="22" cy="22" r="12" class="lr-ring lr-inner"/>
+        <circle cx="22" cy="22" r="5" class="lr-ring lr-inner"/>
+        <path d="M22 3v38M3 22h38" class="lr-axis"/>
+        <g class="lr-sweep">
+          <path d="M22 22 L22 3 A19 19 0 0 1 38.45 12.5 Z" class="lr-wedge"/>
+          <line x1="22" y1="22" x2="22" y2="3" class="lr-beam"/>
+        </g>
+        <circle cx="29.5" cy="14.5" r="2.1" class="lr-blip"/>
+        <circle cx="22" cy="22" r="1.6" class="lr-dot"/>
+      </svg>
+      <h1>DOPPLER</h1>
+    </div>
+    <div class="ld-bar"><i id="ld-fill"></i></div>
+    <div class="ld-meta"><span id="ld-msg">Caricamento dati locali…</span><span id="ld-pct">0%</span></div>
+    <div class="ld-sub"><i class="ld-pulse"></i><span>Stazione meteo · 1004 hPa · Pianure centrali</span></div>
+  </div>
+  <div class="ld-horizon" aria-hidden="true">
+    <svg class="lh-base" viewBox="0 0 800 72" preserveAspectRatio="xMidYMax slice">
+      <line x1="0" y1="71" x2="800" y2="71" class="lh-line"/>
+    </svg>
+    <svg class="lh-layer lh-a" viewBox="0 0 800 72" preserveAspectRatio="xMidYMax slice">
+      <path d="M76 71 Q79 51 85 33 M81 42 Q85 38 86 32 M82 48 Q79 44 80 39 M352 71 Q356 52 362 35 M358 43 Q362 39 363 34 M357 49 Q354 45 355 41 M412 71 Q417 48 424 28 M420 37 Q424 33 425 27 M418 44 Q422 40 423 35 M696 71 Q701 46 709 25 M705 34 Q709 30 710 24 M703 41 Q707 37 708 32"/>
+    </svg>
+    <svg class="lh-layer lh-b" viewBox="0 0 800 72" preserveAspectRatio="xMidYMax slice">
+      <path d="M94 71 Q99 47 107 26 M102 36 Q107 32 108 25 M101 43 Q105 39 106 34 M372 71 Q377 46 385 24 M381 33 Q385 29 386 23 M379 40 Q383 36 384 31 M432 71 Q435 55 441 40 M437 47 Q441 44 442 39 M716 71 Q720 52 726 36 M722 44 Q726 40 727 35"/>
+    </svg>
+    <svg class="lh-layer lh-c" viewBox="0 0 800 72" preserveAspectRatio="xMidYMax slice">
+      <path d="M114 71 Q117 54 123 39 M119 46 Q123 43 124 38 M392 71 Q396 50 403 31 M399 40 Q403 36 404 30 M397 46 Q394 42 395 37 M676 71 Q680 51 687 34 M683 42 Q687 38 688 33"/>
+    </svg>
+  </div>
+</div>
+<div id="rotate-overlay" role="dialog" aria-live="polite" aria-label="Ruota il telefono in orizzontale">
+  <div class="ro-card">
+    <div class="ro-anim" aria-hidden="true">
+      <svg class="ro-arc" viewBox="0 0 120 120">
+        <path d="M90 42 A36 36 0 0 1 78 90"/>
+        <path d="M84 85 L77 91 L76 82"/>
+      </svg>
+      <svg class="ro-phone" viewBox="0 0 64 96">
+        <rect x="10" y="6" width="44" height="84" rx="9" class="rp-body"/>
+        <rect x="15" y="15" width="34" height="62" rx="3" class="rp-screen"/>
+        <line x1="27" y1="10.5" x2="37" y2="10.5" class="rp-spk"/>
+        <circle cx="32" cy="83.5" r="2.2" class="rp-home"/>
+      </svg>
+    </div>
+    <h2>Ruota il telefono</h2>
+    <p>Gira lo schermo in orizzontale per guidare al meglio.</p>
+  </div>
+</div>
+<div id="dbg" hidden></div><div id="toast" role="status" aria-live="polite"></div><script type="module" src="/src/main.ts"></script></body></html>

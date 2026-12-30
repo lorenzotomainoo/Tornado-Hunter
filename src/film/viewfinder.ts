@@ -1,3 +1,5 @@
+import { getLang, onLangChange, t } from '../core/i18n';
+
 export type CameraMode = 'photo' | 'video';
 
 export function createViewfinder() {
@@ -38,12 +40,22 @@ export function createViewfinder() {
   let lastHunt: boolean | null = null;
   let lastPts = -1;
   let lastMount = '';
+  let lastLang = getLang();
+  let lastIsMob: boolean | null = null;
+
+  onLangChange(() => {
+    lastLang = '' as typeof lastLang;
+  });
 
   return {
     show(on: boolean) {
       if (lastShown === on) return;
       lastShown = on;
       root.hidden = !on;
+      if (!on) {
+        clearTimeout(flashTimer);
+        shutterEl.classList.remove('flash');
+      }
     },
     flashShutter() {
       shutterEl.classList.add('flash');
@@ -64,8 +76,12 @@ export function createViewfinder() {
       const modeChanged = s.mode !== lastMode;
       const recOn = s.mode === 'video' && s.recording;
       const recChanged = recOn !== lastRec;
+      const curLang = getLang();
+      const langChanged = curLang !== lastLang;
+      const isMob = document.body.classList.contains('is-mobile');
+      const mobChanged = isMob !== lastIsMob;
 
-      if (modeChanged || recChanged) {
+      if (modeChanged || recChanged || langChanged || mobChanged) {
         if (modeChanged) {
           root.classList.toggle('photo', s.mode === 'photo');
           root.classList.toggle('video', s.mode === 'video');
@@ -75,13 +91,14 @@ export function createViewfinder() {
           root.classList.toggle('on', recOn);
           lastRec = recOn;
         }
-        const isMob = document.body.classList.contains('is-mobile');
+        lastLang = curLang;
+        lastIsMob = isMob;
         if (s.mode === 'photo') {
-          rec.textContent = 'FOTO';
-          code.textContent = isMob ? 'TOCCA SCATTO' : 'SCATTO [SX]';
+          rec.textContent = t('photoTag');
+          code.textContent = isMob ? t('vfTapSnap') : t('vfClickSnap');
         } else {
-          rec.textContent = recOn ? 'REC' : 'VIDEO';
-          code.textContent = isMob ? (recOn ? 'IN REGISTRAZIONE' : 'PREMI REC') : recOn ? 'STOP [SX]' : 'AVVIA [SX]';
+          rec.textContent = recOn ? 'REC' : t('videoTag');
+          code.textContent = isMob ? (recOn ? t('vfRecording') : t('vfTapRec')) : recOn ? t('vfStopClick') : t('vfStartClick');
         }
       }
 
@@ -111,7 +128,7 @@ export function createViewfinder() {
       const rollQ = Math.round(s.roll * 500);
       if (rollQ !== lastRollQ) {
         lastRollQ = rollQ;
-        level.style.transform = `translate(-50%,0) rotate(${(rollQ / 500).toFixed(3)}rad)`;
+        level.style.transform = `translate3d(-50%,0,0) rotate(${(rollQ / 500).toFixed(3)}rad)`;
       }
 
       const isFlat = Math.abs(s.roll) < 0.02;

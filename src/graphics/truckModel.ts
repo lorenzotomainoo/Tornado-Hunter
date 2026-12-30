@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
-const URL = `${import.meta.env.BASE_URL}assets/models/pickup_nero_opaco_1.glb`;
+const URL = `${import.meta.env.BASE_URL}assets/models/vehicles/pickup_truck.glb`;
 const MODEL_WHEEL_RADIUS = 0.425;
 
 export interface TruckModelRig {
@@ -74,6 +75,8 @@ function buildHood(paint: THREE.Material, yOffset: number): THREE.Mesh {
   const mesh = new THREE.Mesh(g, paint);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
   return mesh;
 }
 
@@ -108,13 +111,13 @@ function buildBadges(yOffset: number): THREE.Mesh[] {
   c.textBaseline = 'middle';
   // Drop shadow, dark edge and chrome fill give the lettering depth
   c.fillStyle = 'rgba(0,0,0,0.85)';
-  c.fillText('Steppa', 260, 120, 400);
+  c.fillText('Doppler', 260, 120, 400);
   c.lineJoin = 'round';
   c.lineWidth = 5;
   c.strokeStyle = '#1b2028';
-  c.strokeText('Steppa', 256, 114, 400);
+  c.strokeText('Doppler', 256, 114, 400);
   c.fillStyle = chrome;
-  c.fillText('Steppa', 256, 114, 400);
+  c.fillText('Doppler', 256, 114, 400);
   // Tapered swoosh under the name
   c.beginPath();
   c.moveTo(96, 190);
@@ -155,18 +158,100 @@ function buildBadges(yOffset: number): THREE.Mesh[] {
     const rim = new THREE.Mesh(rimGeo, rimMat);
     rim.scale.set(width, width, width * 1.6);
     rim.position.z = -width * 0.055; // front face of the rim sits just behind the lettering
+    rim.matrixAutoUpdate = false;
+    rim.updateMatrix();
     badge.add(rim);
     badge.position.set(0, y + yOffset, z);
     badge.rotation.y = turn;
+    badge.matrixAutoUpdate = false;
+    badge.updateMatrix();
     return badge;
   };
   return [make(0.54, 1.02, 2.685, 0), make(0.25, 1.02, -2.658, Math.PI)];
+}
+
+/** Depth for the flat rear end: spoiler lip, tailgate panel, plate, hitch, hooks and sport bar. */
+function buildRear(rig: TruckModelRig): THREE.Object3D[] {
+  const paint = rig.paint;
+  const trim = rig.swap.PianoBlack_Trim!;
+  const led = rig.swap.Brake_LED_Mat!;
+  const chrome = new THREE.MeshStandardMaterial({ color: 0xcfd5dc, metalness: 1, roughness: 0.2 });
+  const red = new THREE.MeshStandardMaterial({ color: 0xb01218, metalness: 0.5, roughness: 0.3 });
+  const batches = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const add = (mat: THREE.Material, geo: THREE.BufferGeometry, x = 0, y = 0, z = 0) => {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    if (g !== geo) geo.dispose();
+    g.translate(x, y + rig.yOffset, z);
+    const list = batches.get(mat);
+    if (list) list.push(g);
+    else batches.set(mat, [g]);
+  };
+  const box = (mat: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) =>
+    add(mat, new RoundedBoxGeometry(w, h, d, 2, Math.min(w, h, d) * 0.4), x, y, z);
+  const tube = (pts: number[][], radius: number) =>
+    add(trim, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...(p as [number, number, number]))), false, 'catmullrom', 0.15), 48, radius, 10));
+
+  // Tailgate: spoiler lip, recessed panel with ribs and two chrome strips
+  box(paint, 1.54, 0.065, 0.11, 0, 1.355, -2.64);
+  box(trim, 1.42, 0.26, 0.03, 0, 0.99, -2.632);
+  for (const y of [0.835, 1.145]) box(chrome, 1.44, 0.018, 0.022, 0, y, -2.636);
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 4; i++) box(paint, 0.035, 0.18, 0.022, side * (0.36 + i * 0.09), 0.99, -2.652);
+    // Bumper step treads, red tow hooks, exhaust sleeves
+    for (let i = 0; i < 6; i++) box(chrome, 0.03, 0.012, 0.13, side * (0.5 + i * 0.075), 0.692, -2.68);
+    add(red, new THREE.TorusGeometry(0.048, 0.015, 8, 20), side * 0.46, 0.44, -2.775);
+    // Sport bar with rear braces behind the cab
+    tube([[side * 0.82, 1.73, -1.14], [side * 0.9, 1.37, -1.62]], 0.032);
+  }
+  tube([[-0.9, 1.34, -1.04], [-0.8, 1.79, -1.11], [0, 1.83, -1.11], [0.8, 1.79, -1.11], [0.9, 1.34, -1.04]], 0.048);
+  box(led, 0.3, 0.028, 0.03, 0, 1.83, -1.165);
+
+  // Tow hitch with chrome ball, plate frame and plate lamps
+  box(trim, 0.15, 0.11, 0.18, 0, 0.42, -2.76);
+  add(chrome, new THREE.SphereGeometry(0.042, 16, 12), 0, 0.5, -2.85);
+  box(chrome, 0.46, 0.175, 0.012, 0, 0.578, -2.77);
+  for (const x of [-0.13, 0.13]) box(chrome, 0.05, 0.02, 0.03, x, 0.678, -2.775);
+
+  const out: THREE.Object3D[] = [...batches].map(([mat, geos]) => {
+    const mesh = new THREE.Mesh(mergeGeometries(geos, false), mat);
+    geos.forEach((g) => g.dispose());
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    return mesh;
+  });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 180;
+  const c = canvas.getContext('2d')!;
+  c.fillStyle = '#eceae2';
+  c.fillRect(0, 0, 512, 180);
+  c.fillStyle = '#1c4fa3';
+  c.fillRect(0, 0, 46, 180);
+  c.fillStyle = '#14161b';
+  c.font = '700 104px system-ui, sans-serif';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillText('DOPPLER', 280, 96, 420);
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.148), new THREE.MeshStandardMaterial({ map, roughness: 0.35 }));
+  plate.position.set(0, 0.578 + rig.yOffset, -2.779);
+  plate.rotation.y = Math.PI;
+  plate.matrixAutoUpdate = false;
+  plate.updateMatrix();
+  out.push(plate);
+  return out;
 }
 
 /** Bakes every mesh under `node` into `space`, one merged mesh per material. */
 function bake(node: THREE.Object3D, space: THREE.Matrix4, rig: TruckModelRig, scale: number, yShift: number): THREE.Mesh[] {
   const batches = new Map<THREE.Material, THREE.BufferGeometry[]>();
   const inv = space.clone().invert();
+  const relMat = new THREE.Matrix4();
   const box = new THREE.Box3();
   node.traverse((o) => {
     const mesh = o as THREE.Mesh;
@@ -180,7 +265,8 @@ function bake(node: THREE.Object3D, space: THREE.Matrix4, rig: TruckModelRig, sc
     if (!g.getAttribute('uv')) {
       g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count * 2), 2));
     }
-    g.applyMatrix4(inv.clone().multiply(mesh.matrixWorld));
+    relMat.multiplyMatrices(inv, mesh.matrixWorld);
+    g.applyMatrix4(relMat);
     g.scale(scale, scale, scale);
     g.translate(0, yShift, 0);
 
@@ -219,6 +305,8 @@ function bake(node: THREE.Object3D, space: THREE.Matrix4, rig: TruckModelRig, sc
     geos.forEach((g) => g.dispose());
     mesh.castShadow = !mat.transparent;
     mesh.receiveShadow = !mat.transparent;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     const std = mat as THREE.MeshStandardMaterial;
     for (const tex of [std.map, std.normalMap, std.roughnessMap]) if (tex) tex.anisotropy = 8;
     return mesh;
@@ -237,22 +325,77 @@ export function loadTruckModel(rig: TruckModelRig): void {
       if (wheelNames.some((n) => !root.getObjectByName(`Wheel_${n}_Steer`))) return;
 
       addRoadDust(rig.paint, rig.yOffset);
-      rig.procedural.forEach((o) => (o.visible = false));
-      root.getObjectByName('Sculpted_Single_Hood')?.removeFromParent();
-      rig.body.add(buildHood(rig.paint, rig.yOffset), ...buildBadges(rig.yOffset));
-      rig.body.add(...bake(body, new THREE.Matrix4(), rig, 1, rig.yOffset));
+
+      // Remove & dispose fallback procedural geometries cleanly once the GLB replaces them
+      const fallbackGeos = new Set<THREE.BufferGeometry>();
+      for (let i = 0; i < rig.procedural.length; i++) {
+        const obj = rig.procedural[i]!;
+        obj.visible = false;
+        obj.removeFromParent();
+        obj.traverse((c) => {
+          const m = c as THREE.Mesh;
+          if (m.isMesh && m.geometry) fallbackGeos.add(m.geometry);
+        });
+      }
+
+      const removedHood = root.getObjectByName('Sculpted_Single_Hood');
+      removedHood?.removeFromParent();
+      const identityMat = new THREE.Matrix4();
+      const bakedBody = bake(body, identityMat, rig, 1, rig.yOffset);
+      rig.body.add(buildHood(rig.paint, rig.yOffset), ...buildBadges(rig.yOffset), ...buildRear(rig), ...bakedBody);
+
+      const usedMaterials = new Set<THREE.Material>();
+      for (const m of bakedBody) usedMaterials.add(m.material as THREE.Material);
 
       const scale = rig.radius / MODEL_WHEEL_RADIUS;
       rig.wheels.forEach((wheel, i) => {
         const steer = root.getObjectByName(`Wheel_${wheelNames[i]}_Steer`)!;
         const spin = root.getObjectByName(`Wheel_${wheelNames[i]}_Spin`)!;
-        wheel.mount.children.forEach((c) => c !== wheel.spin && (c.visible = false));
-        wheel.spin.children.forEach((c) => (c.visible = false));
+        for (let ci = wheel.mount.children.length - 1; ci >= 0; ci--) {
+          const c = wheel.mount.children[ci]!;
+          if (c !== wheel.spin) {
+            c.visible = false;
+            c.removeFromParent();
+            const m = c as THREE.Mesh;
+            if (m.isMesh && m.geometry) fallbackGeos.add(m.geometry);
+          }
+        }
+        for (let ci = wheel.spin.children.length - 1; ci >= 0; ci--) {
+          const c = wheel.spin.children[ci]!;
+          c.visible = false;
+          c.removeFromParent();
+          const m = c as THREE.Mesh;
+          if (m.isMesh && m.geometry) fallbackGeos.add(m.geometry);
+        }
         wheel.mount.position.x = wheel.spec.isLeft ? 0.93 : -0.93; // sit inside the model's arches
-        wheel.spin.add(...bake(spin, steer.matrixWorld, rig, scale, 0));
+        const bakedSpin = bake(spin, steer.matrixWorld, rig, scale, 0);
+        for (const m of bakedSpin) usedMaterials.add(m.material as THREE.Material);
+        wheel.spin.add(...bakedSpin);
         const caliper = steer.children.find((c) => c !== spin);
-        if (caliper) wheel.mount.add(...bake(caliper, steer.matrixWorld, rig, scale, 0));
+        if (caliper) {
+          const bakedCal = bake(caliper, steer.matrixWorld, rig, scale, 0);
+          for (const m of bakedCal) usedMaterials.add(m.material as THREE.Material);
+          wheel.mount.add(...bakedCal);
+        }
       });
+
+      // Dispose all temporary source GLB geometries & swapped-out GLB materials + procedural fallback geometries
+      const disposeGltfNode = (node: THREE.Object3D | undefined | null) => {
+        if (!node) return;
+        node.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh) return;
+          m.geometry?.dispose();
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (let mi = 0; mi < mats.length; mi++) {
+            const mat = mats[mi];
+            if (mat && !usedMaterials.has(mat)) mat.dispose();
+          }
+        });
+      };
+      disposeGltfNode(root);
+      disposeGltfNode(removedHood);
+      for (const g of fallbackGeos) g.dispose();
     },
     undefined,
     (err) => console.warn('Modello pickup non caricato, uso quello procedurale:', err),

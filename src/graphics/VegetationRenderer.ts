@@ -13,6 +13,19 @@ import { CELL, CELLS } from '../vegetation/grid';
 const SPAN = CELLS * CELL;
 const COARSE_DIM = CELLS >> 3; // 32x32 coarse presence grid (matches wheat.worker.ts)
 const COARSE_CELL = CELL * 8; // 12m per coarse cell
+const INV_COARSE_CELL = 1 / COARSE_CELL;
+const MAX_STRUCT_OBBS = 32;
+// 3072 = 64 * 48 = 128 * 24 = 192 * 16 = 384 * 8 -> exact period for mod(..., 64) across ALL patch sizes!
+const VEG_ORIGIN_PERIOD = 3072;
+
+export interface StructureOBB {
+  readonly wx: number;
+  readonly wz: number;
+  readonly cosY: number;
+  readonly sinY: number;
+  readonly hx: number;
+  readonly hz: number;
+}
 
 /**
  * One-time vertex deduplication into a Uint16Array indexed BufferGeometry.
@@ -272,14 +285,38 @@ const commonWindHelpers = /* glsl */ `
     disp += swirl * h * h * pull * 1.15 * chaos;
     crushPull = max(crushPull, pull);
   }
+
+  uniform vec4 uStructPose[${MAX_STRUCT_OBBS}];
+  uniform vec4 uStructHalf[${MAX_STRUCT_OBBS}];
+  uniform vec4 uStructBounds;
+  uniform int uStructCount;
+
+  // Exact rotated-OBB exclusion clears all wheat, grass & sunflowers underneath every generated structure!
+  // Pre-rejected by union AABB (uStructBounds) + exact per-OBB tight AABB (h.zw) -> skips 95%+ of stalks in 4 compares!
+  bool isInsideStructure(vec2 root) {
+    if (root.x < uStructBounds.x || root.x > uStructBounds.z || root.y < uStructBounds.y || root.y > uStructBounds.w) {
+      return false;
+    }
+    for (int i = 0; i < ${MAX_STRUCT_OBBS}; i++) {
+      if (i >= uStructCount) break;
+      vec4 s = uStructPose[i];
+      vec2 d = root - s.xy;
+      vec4 h = uStructHalf[i];
+      if (abs(d.x) > h.z || abs(d.y) > h.w) continue;
+      float lx = d.x * s.z - d.y * s.w;
+      float lz = d.x * s.w + d.y * s.z;
+      if (abs(lx) < h.x && abs(lz) < h.y) return true;
+    }
+    return false;
+  }
 `;
 
 const wheatVertex = /* glsl */ `
   attribute vec2 offset;
   attribute vec3 aPart;
 
-  uniform float patchSize, time, inner, outer, outerSq, innerMinSq, windPhase, camMinDot, cover, scaleBoost, useMap;
-  uniform vec2 dataMin, originMod, cloudShadowOffset, camFwd;
+  uniform float patchSize, time, inner, outer, outerSq, innerMinSq, windPhase, camMinDot, cover, scaleBoost;
+  uniform vec2 dataMin, originMod, uVegOriginMod, uTrailCenter, cloudShadowOffset, camFwd;
   uniform mat4 uViewProj;
   uniform sampler2D ground, trail, track;
   uniform vec4 windVec, windNorm, vortex0, vortex1;
@@ -307,11 +344,13 @@ const wheatVertex = /* glsl */ `
       return;
     }
 
-    // World-invariant patch key (patchSize divides 256 & 2048 so mod 64 is exact across origin rebases!)
-    vec2 patchKey = mod(floor((patchOrigin + originMod) / patchSize + 0.5), 64.0);
+    // World-invariant patch key across EVERY floating-origin rebase for all patchSizes (8, 16, 24, 48)!
+    vec2 patchKey = mod(floor((patchOrigin + uVegOriginMod) / patchSize + 0.5), 64.0);
     float seed = rnd(offset + patchKey * 13.37);
-    float fade = inner > 0.5 ? smoothstep(inner - 7.0, inner + 3.0, dist + seed * 3.0) : 1.0;
-    fade *= 1.0 - smoothstep(outer - 9.0, outer, dist + seed * 3.5);
+    float innerBand = min(7.0, inner * 0.45);
+    float outerBand = min(9.0, outer * 0.42);
+    float fade = inner > 0.5 ? smoothstep(inner - innerBand, inner + 2.5, dist + seed * 3.0) : 1.0;
+    fade *= 1.0 - smoothstep(outer - outerBand, outer, dist + seed * 3.5);
     if (fade < 0.01) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       return;
@@ -324,7 +363,7 @@ const wheatVertex = /* glsl */ `
       return;
     }
 
-    // 2. Exact 3D clip-space frustum cull using true ground height d.r BEFORE snapUv, track, trail, wind & noise!
+    // 2. Exact 3D clip-space frustum cull using true ground height d.r BEFORE snapUv, structure OBB, track, trail, wind & noise!
     if (dist > 6.5) {
       vec4 clipBase = uViewProj * vec4(root.x, d.r + 0.55, root.y, 1.0);
       if (
@@ -342,14 +381,23 @@ const wheatVertex = /* glsl */ `
     // Nearest-texel lookup for discrete field type prevents bilinear smearing (fake green/stubble borders between fields!)
     vec2 snapUv = (floor(gUv * ${CELLS.toFixed(1)}) + 0.5) / ${CELLS.toFixed(1)};
     float type = floor(texture2D(ground, snapUv).b + 0.5);
+    #ifdef USE_WHEAT_MAP
     // Far botanical cards NEVER render on short 20cm stubble (type 2), preventing flat yellow planks in the distance!
-    if (useMap > 0.5 && type > 1.5) {
+    if (type > 1.5) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       return;
     }
+    float tall = type < 0.5 ? 1.02 : 0.78;
+    #else
     // Wheat layers render strictly on types 0 (golden), 1 (unripe), 2 (stubble); skip 3 (plowed) & 4 (sunflowers)
     float tall = type < 0.5 ? 1.02 : type < 1.5 ? 0.78 : type < 2.5 ? 0.22 : 0.0;
     if (tall < 0.01) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+    #endif
+
+    if (uStructCount > 0 && isInsideStructure(root)) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       return;
     }
@@ -365,7 +413,13 @@ const wheatVertex = /* glsl */ `
 
     float seed2 = rnd(offset + patchKey * 29.71 + vec2(19.3, 47.1));
     float trackVal = texture2D(track, wp / 2048.0).r;
-    float trailVal = dist < 125.0 ? texture2D(trail, root / 256.0).r : 0.0;
+    float trailVal = 0.0;
+    if (dist < 108.0) {
+      vec2 tDelta = abs(root - uTrailCenter);
+      if (tDelta.x < 124.0 && tDelta.y < 124.0) {
+        trailVal = texture2D(trail, root / 256.0).r * (1.0 - smoothstep(88.0, 108.0, dist));
+      }
+    }
     float crushed = max(trailVal, trackVal);
 
     float a = seed * 6.28318;
@@ -374,10 +428,10 @@ const wheatVertex = /* glsl */ `
 
     vec3 p = position;
     vec3 n = normal;
+    #ifdef USE_WHEAT_MAP
     // Scale far card width proportionally with fade & crop height so distant cards never flatten into wide planks!
-    if (useMap > 0.5) {
-      p.xz *= mix(0.65, 1.05, clamp(scale, 0.0, 1.0));
-    }
+    p.xz *= mix(0.65, 1.05, clamp(scale, 0.0, 1.0));
+    #endif
     p.xz = turn * p.xz;
     n.xz = turn * n.xz;
 
@@ -386,6 +440,7 @@ const wheatVertex = /* glsl */ `
     p.y *= scale * (1.0 - 0.88 * crushed);
 
     vec2 wNorm = windNorm.xy;
+    vec2 wPerp = vec2(-wNorm.y, wNorm.x);
     float wSpeed = windNorm.z;
     float windStrength = windNorm.w;
     float gustAmt = windVec.z;
@@ -393,15 +448,18 @@ const wheatVertex = /* glsl */ `
 
     const float K = 0.0245437;
     float proj = dot(root, wNorm);
-    float perp = dot(root, vec2(-wNorm.y, wNorm.x));
+    float perp = dot(root, wPerp);
     float wave1 = sin(proj * K * 5.0 + perp * K * 2.0 - windPhase * 1.35);
     float gustField = 0.5 + 0.5 * sin(proj * K * 2.0 + perp * K * 1.0 - windPhase * 0.45);
-    // Skip sub-pixel individual stalk flutter & fine wave2 on far horizon cards (>50m) -> saves 2 sin() per vertex
-    float wave2 = useMap < 0.5 ? sin(proj * K * 11.0 - perp * K * 7.0 - windPhase * 2.4 + seed * 1.5) : 0.0;
-    float flutter = useMap < 0.5 ? sin(time * (5.0 + wSpeed * 0.45) + stalkPhase) * (0.025 + 0.065 * turb) : 0.0;
-
+    #ifdef USE_WHEAT_MAP
+    float bend = h * h * scale * (0.06 + windStrength * (0.34 + 0.28 * gustField * gustAmt + 0.14 * wave1));
+    vec2 disp = wNorm * bend;
+    #else
+    float wave2 = sin(proj * K * 11.0 - perp * K * 7.0 - windPhase * 2.4 + seed * 1.5);
+    float flutter = sin(time * (5.0 + wSpeed * 0.45) + stalkPhase) * (0.025 + 0.065 * turb);
     float bend = h * h * scale * (0.06 + windStrength * (0.34 + 0.28 * gustField * gustAmt + 0.14 * wave1 + 0.08 * wave2 * turb));
-    vec2 disp = wNorm * bend + vec2(-wNorm.y, wNorm.x) * (flutter * h * scale + wave2 * 0.09 * turb * h * h * scale);
+    vec2 disp = wNorm * bend + wPerp * (flutter * h * scale + wave2 * 0.09 * turb * h * h * scale);
+    #endif
 
     float vortexPull = 0.0;
     applyVortex(root, vortex0, h, stalkPhase, disp, vortexPull);
@@ -428,7 +486,7 @@ const wheatVertex = /* glsl */ `
     if (cover > 0.01) {
       vec2 cUv = (wp + cloudShadowOffset) * 0.00055;
       float cN = noise2(cUv) * 0.6 + noise2(cUv * 2.3 + vec2(3.1, -1.7)) * 0.4;
-      vCloudShadow = 1.0 - smoothstep(0.42, 0.74, cN);
+      vCloudShadow = 1.0 - smoothstep(0.42, 0.74, cN) * (cover * 0.55);
     } else {
       vCloudShadow = 1.0;
     }
@@ -448,26 +506,28 @@ const wheatVertex = /* glsl */ `
 
 const wheatFragment = /* glsl */ `
   uniform vec3 sky, fogColor, sunDir, sunColor, tint, headlightPos, headlightDir;
-  uniform float useMap, fogDensity, cover, dark, wet, flash, night, headlightPower;
+  uniform float fogDensity, cover, dark, wet, flash, night, headlightPower;
+  #ifdef USE_WHEAT_MAP
   uniform sampler2D map;
+  #endif
 
   varying vec2 vUv;
   varying float vH, vPartId, vType, vDist, vShade, vSeed, vCloudShadow;
   varying vec3 vWorldPos, vWorldNorm;
 
   void main() {
+    #ifdef USE_WHEAT_MAP
+    vec4 t = texture2D(map, vUv);
+    float edgeFade = smoothstep(0.0, 0.06, vUv.x) * smoothstep(1.0, 0.94, vUv.x);
+    if (t.a * edgeFade < 0.36) discard;
+    float h = vUv.y;
+    float tone = 0.72 + 0.42 * t.r;
+    float earFactor = smoothstep(0.66, 0.92, vUv.y);
+    #else
     float h = vH;
     float tone = 1.0;
     float earFactor = smoothstep(0.65, 0.95, vPartId);
-
-    if (useMap > 0.5) {
-      vec4 t = texture2D(map, vUv);
-      float edgeFade = smoothstep(0.0, 0.06, vUv.x) * smoothstep(1.0, 0.94, vUv.x);
-      if (t.a * edgeFade < 0.36) discard;
-      h = vUv.y;
-      tone = 0.72 + 0.42 * t.r;
-      earFactor = smoothstep(0.66, 0.92, vUv.y);
-    }
+    #endif
 
     // Photorealistic sun-baked Great Plains golden-ochre wheat palette (never overexposed neon lemon!)
     vec3 goldenStem = vec3(0.28, 0.21, 0.08);
@@ -490,7 +550,7 @@ const wheatFragment = /* glsl */ `
     vec3 V = normalize(cameraPosition - vWorldPos);
     float rawNdl = dot(N, L);
     float ndl = max(rawNdl, 0.0) * 0.65 + 0.35 * abs(rawNdl);
-    float cloudLit = mix(1.0, vCloudShadow, cover * 0.55);
+    float cloudLit = vCloudShadow;
     float ao = 0.30 + 0.70 * smoothstep(0.0, 0.86, h);
 
     float backDot = clamp(dot(V, -L), 0.0, 1.0);
@@ -501,7 +561,7 @@ const wheatFragment = /* glsl */ `
     if (vDist < 110.0) {
       vec3 H = normalize(L + V);
       float ndh = max(dot(N, H), 0.0);
-      if (ndh > 0.04) {
+      if (ndh > 0.45) {
         spec = pow(ndh, mix(16.0, 42.0, wet)) * (0.06 + 0.20 * wet) * cloudLit * (1.0 - dark * 0.65);
       }
     }
@@ -544,8 +604,8 @@ const sunflowerVertex = /* glsl */ `
   attribute vec2 offset;
   attribute vec3 aPart;
 
-  uniform float patchSize, time, inner, outer, outerSq, innerMinSq, windPhase, camMinDot, cover, scaleBoost, useMap;
-  uniform vec2 dataMin, originMod, cloudShadowOffset, camFwd;
+  uniform float patchSize, time, inner, outer, outerSq, innerMinSq, windPhase, camMinDot, cover, scaleBoost;
+  uniform vec2 dataMin, originMod, uVegOriginMod, uTrailCenter, cloudShadowOffset, camFwd;
   uniform mat4 uViewProj;
   uniform sampler2D ground, trail, track;
   uniform vec4 windVec, windNorm, vortex0, vortex1;
@@ -573,7 +633,7 @@ const sunflowerVertex = /* glsl */ `
       return;
     }
 
-    vec2 patchKey = mod(floor((patchOrigin + originMod) / patchSize + 0.5), 64.0);
+    vec2 patchKey = mod(floor((patchOrigin + uVegOriginMod) / patchSize + 0.5), 64.0);
     float seed = rnd(offset + patchKey * 13.37);
     // LOD swap at full size (never shrink near the player); only the far horizon fades out
     float edge = dist + rnd(offset + patchKey * 7.13 + 5.1) * 3.0;
@@ -590,7 +650,7 @@ const sunflowerVertex = /* glsl */ `
       return;
     }
 
-    // 2. Exact 3D clip-space frustum cull using true ground height d.r BEFORE snapUv, track, trail & wind!
+    // 2. Exact 3D clip-space frustum cull using true ground height d.r BEFORE snapUv, structure OBB, track, trail & wind!
     if (dist > 8.0) {
       vec4 clipBase = uViewProj * vec4(root.x, d.r + 0.90, root.y, 1.0);
       if (
@@ -613,10 +673,21 @@ const sunflowerVertex = /* glsl */ `
       return;
     }
 
+    if (uStructCount > 0 && isInsideStructure(root)) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+
     vec2 wp = root + originMod;
     float seed2 = rnd(offset + patchKey * 29.71 + vec2(31.7, 13.9));
     float trackVal = texture2D(track, wp / 2048.0).r;
-    float trailVal = dist < 125.0 ? texture2D(trail, root / 256.0).r : 0.0;
+    float trailVal = 0.0;
+    if (dist < 108.0) {
+      vec2 tDelta = abs(root - uTrailCenter);
+      if (tDelta.x < 124.0 && tDelta.y < 124.0) {
+        trailVal = texture2D(trail, root / 256.0).r * (1.0 - smoothstep(88.0, 108.0, dist));
+      }
+    }
     float crushed = max(trailVal, trackVal);
 
     float patchN = noise2(wp * 0.038);
@@ -646,6 +717,7 @@ const sunflowerVertex = /* glsl */ `
 
     // Spatial traveling wind gusts + individual leaf/petal flutter
     vec2 wNorm = windNorm.xy;
+    vec2 wPerp = vec2(-wNorm.y, wNorm.x);
     float wSpeed = windNorm.z;
     float windStrength = clamp(wSpeed / 26.0, 0.04, 1.35);
     float gustAmt = windVec.z;
@@ -653,7 +725,7 @@ const sunflowerVertex = /* glsl */ `
 
     const float K = 0.0245437;
     float proj = dot(root, wNorm);
-    float perp = dot(root, vec2(-wNorm.y, wNorm.x));
+    float perp = dot(root, wPerp);
     float wave1 = sin(proj * K * 4.5 + perp * K * 2.0 - windPhase * 1.25);
     float wave2 = sin(proj * K * 10.0 - perp * K * 6.5 - windPhase * 2.2 + seed * 1.5);
     float gustField = 0.5 + 0.5 * sin(proj * K * 2.0 + perp * K * 1.0 - windPhase * 0.42);
@@ -661,7 +733,7 @@ const sunflowerVertex = /* glsl */ `
     // Sturdy sunflower stems flex gracefully with quadratic height bending
     float bend = h * h * scale * (0.04 + windStrength * (0.28 + 0.24 * gustField * gustAmt + 0.12 * wave1 + 0.07 * wave2 * turb));
     float flutter = sin(time * (5.5 + wSpeed * 0.4) + plantPhase) * (0.015 + 0.045 * turb) * smoothstep(0.35, 0.95, partId);
-    vec2 disp = wNorm * bend + vec2(-wNorm.y, wNorm.x) * (flutter * scale + wave2 * 0.07 * turb * h * h * scale);
+    vec2 disp = wNorm * bend + wPerp * (flutter * scale + wave2 * 0.07 * turb * h * h * scale);
 
     float vortexPull = 0.0;
     applyVortex(root, vortex0, h, plantPhase, disp, vortexPull);
@@ -685,7 +757,7 @@ const sunflowerVertex = /* glsl */ `
     if (cover > 0.01) {
       vec2 cUv = (wp + cloudShadowOffset) * 0.00055;
       float cN = noise2(cUv) * 0.6 + noise2(cUv * 2.3 + vec2(3.1, -1.7)) * 0.4;
-      vCloudShadow = 1.0 - smoothstep(0.42, 0.74, cN);
+      vCloudShadow = 1.0 - smoothstep(0.42, 0.74, cN) * (cover * 0.55);
     } else {
       vCloudShadow = 1.0;
     }
@@ -723,7 +795,7 @@ const sunflowerFragment = /* glsl */ `
 
     float rawNdl = dot(N, L);
     float ndl = max(rawNdl, 0.0) * 0.72 + 0.28 * abs(rawNdl);
-    float cloudLit = mix(1.0, vCloudShadow, cover * 0.55);
+    float cloudLit = vCloudShadow;
     float ao = 0.34 + 0.66 * smoothstep(0.0, 0.85, vH);
 
     // Golden petal & green leaf subsurface translucency
@@ -737,7 +809,7 @@ const sunflowerFragment = /* glsl */ `
     if (vDist < 105.0) {
       vec3 H = normalize(L + V);
       float ndh = max(dot(N, H), 0.0);
-      if (ndh > 0.04) {
+      if (ndh > 0.45) {
         spec = pow(ndh, mix(18.0, 48.0, wet)) * (0.06 + 0.20 * wet) * cloudLit * (1.0 - dark * 0.6);
       }
     }
@@ -792,6 +864,13 @@ export function createWheat(
   const windNormUniform = { value: new THREE.Vector4(0.92, 0.39, 3.5, 0.15) };
   const viewProjMatrix = new THREE.Matrix4();
   const viewProjUniform = { value: viewProjMatrix };
+  const vegOriginModUniform = { value: new THREE.Vector2() };
+  const trailCenterUniform = { value: new THREE.Vector2() };
+  const structPoseArr = Array.from({ length: MAX_STRUCT_OBBS }, () => new THREE.Vector4());
+  const structHalfArr = Array.from({ length: MAX_STRUCT_OBBS }, () => new THREE.Vector4());
+  const structDistSq = new Float32Array(MAX_STRUCT_OBBS);
+  const structBoundsUniform = { value: new THREE.Vector4(1e9, 1e9, -1e9, -1e9) };
+  const structCountUniform = { value: 0 };
 
   const shared = {
     time: env.time!,
@@ -819,6 +898,12 @@ export function createWheat(
     camMinDot: camMinDotUniform,
     windNorm: windNormUniform,
     uViewProj: viewProjUniform,
+    uVegOriginMod: vegOriginModUniform,
+    uTrailCenter: trailCenterUniform,
+    uStructPose: { value: structPoseArr },
+    uStructHalf: { value: structHalfArr },
+    uStructBounds: structBoundsUniform,
+    uStructCount: structCountUniform,
     ...storm,
     ...wind.uniforms,
   };
@@ -853,6 +938,7 @@ export function createWheat(
       vertexShader: vs,
       fragmentShader: fs,
       side: THREE.DoubleSide,
+      defines: useMap > 0.5 ? { USE_WHEAT_MAP: '' } : undefined,
       uniforms: {
         ...shared,
         patchSize: { value: patchSize },
@@ -860,7 +946,6 @@ export function createWheat(
         outer: uOuter,
         outerSq: uOuterSq,
         innerMinSq: uInnerMinSq,
-        useMap: { value: useMap },
         scaleBoost: { value: scaleBoost },
       },
     });
@@ -887,6 +972,7 @@ export function createWheat(
     };
     for (let i = 0; i < initialPool; i++) spawnPatchMesh();
 
+    const invPatchSize = 1 / patchSize;
     let currentInner = 0;
     let currentOuter = 20;
     let currentInnerMin = 0;
@@ -896,7 +982,7 @@ export function createWheat(
     const fill = (spacing: number, newInner: number, newOuter: number) => {
       currentInner = newInner;
       currentOuter = newOuter;
-      currentInnerMin = newInner > 0.5 ? Math.max(0, newInner - innerMargin) : 0;
+      currentInnerMin = newInner > 0.5 ? Math.max(0, newInner - Math.min(innerMargin, newInner * 0.45 + 3.1)) : 0;
 
       uInner.value = newInner;
       uOuter.value = newOuter;
@@ -949,10 +1035,10 @@ export function createWheat(
       const innerMinSq = currentInnerMin * currentInnerMin;
       const checkInner = currentInner > 0.5 && currentInnerMin > 0.5;
 
-      const minGx = Math.floor((wx - outerPad) / patchSize);
-      const maxGx = Math.floor((wx + outerPad) / patchSize);
-      const minGz = Math.floor((wz - outerPad) / patchSize);
-      const maxGz = Math.floor((wz + outerPad) / patchSize);
+      const minGx = Math.floor((wx - outerPad) * invPatchSize);
+      const maxGx = Math.floor((wx + outerPad) * invPatchSize);
+      const minGz = Math.floor((wz - outerPad) * invPatchSize);
+      const maxGz = Math.floor((wz + outerPad) * invPatchSize);
 
       for (let gz = minGz; gz <= maxGz; gz++) {
         const pz0 = gz * patchSize;
@@ -1019,7 +1105,7 @@ export function createWheat(
     buildSculptedWheatClumpGeometry(),
     wheatVertex,
     wheatFragment,
-    'steppa-wheat-patch-v2',
+    'steppa-wheat-3d-v4',
     0,
     8,
     0,
@@ -1032,7 +1118,7 @@ export function createWheat(
     buildMidTuftGeometry(),
     wheatVertex,
     wheatFragment,
-    'steppa-wheat-patch-v2',
+    'steppa-wheat-3d-v4',
     0,
     24,
     10.0,
@@ -1045,7 +1131,7 @@ export function createWheat(
     buildStarCardsGeometry(),
     wheatVertex,
     wheatFragment,
-    'steppa-wheat-patch-v2',
+    'steppa-wheat-card-v4',
     1,
     48,
     12.0,
@@ -1060,7 +1146,7 @@ export function createWheat(
     buildSculptedSunflowerGeometry('hero'),
     sunflowerVertex,
     sunflowerFragment,
-    'steppa-sunflower-patch-v2',
+    'steppa-sunflower-patch-v4',
     0,
     16,
     0,
@@ -1073,7 +1159,7 @@ export function createWheat(
     buildSculptedSunflowerGeometry('far'),
     sunflowerVertex,
     sunflowerFragment,
-    'steppa-sunflower-patch-v2',
+    'steppa-sunflower-patch-v4',
     0,
     48,
     6.0,
@@ -1130,10 +1216,14 @@ export function createWheat(
 
   function hasPatchPresence(wxMin: number, wzMin: number, wxMax: number, wzMax: number, bit: number): boolean {
     if (!presence) return true;
-    const minCx = Math.max(0, Math.floor((wxMin - dataX) / COARSE_CELL));
-    const maxCx = Math.min(COARSE_DIM - 1, Math.floor((wxMax - dataX) / COARSE_CELL));
-    const minCz = Math.max(0, Math.floor((wzMin - dataZ) / COARSE_CELL));
-    const maxCz = Math.min(COARSE_DIM - 1, Math.floor((wzMax - dataZ) / COARSE_CELL));
+    let minCx = Math.floor((wxMin - dataX) * INV_COARSE_CELL);
+    let maxCx = Math.floor((wxMax - dataX) * INV_COARSE_CELL);
+    let minCz = Math.floor((wzMin - dataZ) * INV_COARSE_CELL);
+    let maxCz = Math.floor((wzMax - dataZ) * INV_COARSE_CELL);
+    if (minCx < 0) minCx = 0;
+    if (maxCx >= COARSE_DIM) maxCx = COARSE_DIM - 1;
+    if (minCz < 0) minCz = 0;
+    if (maxCz >= COARSE_DIM) maxCz = COARSE_DIM - 1;
     if (minCx > maxCx || minCz > maxCz) return false;
     for (let cz = minCz; cz <= maxCz; cz++) {
       const row = cz * COARSE_DIM;
@@ -1154,7 +1244,7 @@ export function createWheat(
     headlightPower.value = power;
   }
 
-  function update(camera: THREE.Camera, origin: { x: number; z: number }): void {
+  function update(camera: THREE.Camera, origin: { x: number; z: number }, structures?: readonly StructureOBB[]): void {
     // Ensure camera world & inverse matrices are fresh before building frustum & uViewProj
     camera.updateMatrixWorld();
     viewProjMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -1168,12 +1258,83 @@ export function createWheat(
     const wx = camX + origin.x;
     const wz = camZ + origin.z;
 
-    if (!busy && (!ready || Math.hypot(wx - dataX - SPAN / 2, wz - dataZ - SPAN / 2) > 20)) {
+    // Upload nearest MAX_STRUCT_OBBS rotated-OBB footprints (zero-alloc) so wheat, sunflowers & tall grass never clip into buildings!
+    let sc = 0;
+    if (structures && structures.length > 0) {
+      let maxSlot = 0;
+      let maxSlotDistSq = -1;
+      for (let i = 0; i < structures.length; i++) {
+        const b = structures[i]!;
+        const dx = b.wx - wx;
+        const dz = b.wz - wz;
+        const d2 = dx * dx + dz * dz;
+        const reach = 215 + (b.hx > b.hz ? b.hx : b.hz);
+        if (d2 > reach * reach) continue;
+
+        const hx = b.hx + 1.15;
+        const hz = b.hz + 1.15;
+        const absCos = Math.abs(b.cosY);
+        const absSin = Math.abs(b.sinY);
+        const aabbHx = absCos * hx + absSin * hz;
+        const aabbHz = absSin * hx + absCos * hz;
+
+        if (sc < MAX_STRUCT_OBBS) {
+          structPoseArr[sc]!.set(b.wx - origin.x, b.wz - origin.z, b.cosY, b.sinY);
+          structHalfArr[sc]!.set(hx, hz, aabbHx, aabbHz);
+          structDistSq[sc] = d2;
+          if (d2 > maxSlotDistSq) {
+            maxSlotDistSq = d2;
+            maxSlot = sc;
+          }
+          sc++;
+        } else if (d2 < maxSlotDistSq) {
+          // Dense cluster (>32 structures): evict farthest slot so close buildings ALWAYS clear vegetation!
+          structPoseArr[maxSlot]!.set(b.wx - origin.x, b.wz - origin.z, b.cosY, b.sinY);
+          structHalfArr[maxSlot]!.set(hx, hz, aabbHx, aabbHz);
+          structDistSq[maxSlot] = d2;
+          maxSlotDistSq = structDistSq[0]!;
+          maxSlot = 0;
+          for (let k = 1; k < MAX_STRUCT_OBBS; k++) {
+            const kd = structDistSq[k]!;
+            if (kd > maxSlotDistSq) {
+              maxSlotDistSq = kd;
+              maxSlot = k;
+            }
+          }
+        }
+      }
+      if (sc > 0) {
+        let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+        for (let k = 0; k < sc; k++) {
+          const p = structPoseArr[k]!;
+          const h = structHalfArr[k]!;
+          const x0 = p.x - h.z, x1 = p.x + h.z;
+          const z0 = p.y - h.w, z1 = p.y + h.w;
+          if (x0 < minX) minX = x0;
+          if (x1 > maxX) maxX = x1;
+          if (z0 < minZ) minZ = z0;
+          if (z1 > maxZ) maxZ = z1;
+        }
+        structBoundsUniform.value.set(minX, minZ, maxX, maxZ);
+      }
+    }
+    structCountUniform.value = sc;
+
+    // World-invariant origin modulo for patch keys & toroidal trail window center (local XZ)
+    vegOriginModUniform.value.set(
+      ((origin.x % VEG_ORIGIN_PERIOD) + VEG_ORIGIN_PERIOD) % VEG_ORIGIN_PERIOD,
+      ((origin.z % VEG_ORIGIN_PERIOD) + VEG_ORIGIN_PERIOD) % VEG_ORIGIN_PERIOD,
+    );
+    trailCenterUniform.value.set(trail.centerX - origin.x, trail.centerZ - origin.z);
+
+    const gDx = wx - dataX - SPAN * 0.5;
+    const gDz = wz - dataZ - SPAN * 0.5;
+    if (!busy && (!ready || gDx * gDx + gDz * gDz > 196)) {
       busy = true;
       worker.postMessage({
         seed,
-        minX: Math.round((wx - SPAN / 2) / CELL) * CELL,
-        minZ: Math.round((wz - SPAN / 2) / CELL) * CELL,
+        minX: Math.round((wx - SPAN * 0.5) / CELL) * CELL,
+        minZ: Math.round((wz - SPAN * 0.5) / CELL) * CELL,
       });
     }
 

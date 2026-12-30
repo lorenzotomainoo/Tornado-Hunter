@@ -1,7 +1,7 @@
+import { COMPASS_POINTS, getLang, onLangChange, t, translateTornadoKind } from '../core/i18n';
 import { settings } from '../core/settings';
 
 const icon = (d: string) => `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`;
-const POINTS = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'] as const;
 const RADAR_RINGS = [50, 100, 150] as const;
 const TWO_PI = Math.PI * 2;
 const QUARTER_PI = Math.PI / 4;
@@ -50,10 +50,17 @@ export function createHud() {
   const gustVal = gustEl.querySelector<HTMLElement>('b')!;
   const marks = Array.from(root.querySelectorAll<HTMLElement>('#compass span'));
   const markOpQ = new Int16Array(marks.length).fill(-1);
-  marks.forEach((m, i) => {
-    m.textContent = POINTS[i]!;
-    m.style.left = '0';
-  });
+  const markXQ = new Int16Array(marks.length).fill(-32768);
+  let lastCompassHalfW = -1;
+  const syncCompassLabels = () => {
+    const pts = COMPASS_POINTS[getLang()];
+    marks.forEach((m, i) => {
+      m.textContent = pts[i]!;
+      m.style.left = '0';
+    });
+    tachoEl.setAttribute('aria-label', t('speedometerAria'));
+  };
+  syncCompassLabels();
 
   const radar = root.querySelector<HTMLCanvasElement>('#radar')!;
   const g = radar.getContext('2d')!;
@@ -87,6 +94,7 @@ export function createHud() {
   let lastGearStr = '';
   let lastGustInt = -1;
   let lastMph: boolean | null = null;
+  let lastGustMph: boolean | null = null;
   let lastTachoMph: boolean | null = null;
   let lastAlertMph: boolean | null = null;
   let lastTachoOn: boolean | null = null;
@@ -212,6 +220,12 @@ export function createHud() {
   let lastAlertDir = -1;
   let lastAlertDistQ = -1;
   let lastAlertWindQ = -1;
+  let lastAlertLang = getLang();
+
+  onLangChange(() => {
+    syncCompassLabels();
+    lastAlertLang = '' as typeof lastAlertLang;
+  });
 
   function update(
     dt: number,
@@ -246,26 +260,31 @@ export function createHud() {
       const dirIdx = ((Math.round(alert.bearing / QUARTER_PI) % 8) + 8) % 8;
       const distQ = alert.distance >= 1000 ? Math.round(alert.distance / 100) * 100 : Math.round(alert.distance / 5) * 5;
       const windQ = Math.round(alert.peakWind * unit);
+      const curLang = getLang();
+      const langChanged = curLang !== lastAlertLang;
 
-      if (alert.active !== lastAlertActive || alert.ef !== lastAlertEf || alert.label !== lastAlertLabel) {
+      if (alert.active !== lastAlertActive || alert.ef !== lastAlertEf || alert.label !== lastAlertLabel || langChanged) {
         lastAlertActive = alert.active;
         lastAlertEf = alert.ef;
         lastAlertLabel = alert.label;
-        alertTitle.textContent = alert.active ? `EF${alert.ef} · ${alert.label}` : 'Allerta Tornado';
-        // Force data refresh on active/warning transition
+        alertTitle.textContent = alert.active
+          ? `EF${alert.ef} · ${translateTornadoKind(alert.label)}`
+          : t('tornadoWarning');
+        // Force data refresh on active/warning or language transition
         lastAlertDistQ = -1;
       }
 
-      if (dirIdx !== lastAlertDir || distQ !== lastAlertDistQ || windQ !== lastAlertWindQ || mph !== lastAlertMph) {
+      if (dirIdx !== lastAlertDir || distQ !== lastAlertDistQ || windQ !== lastAlertWindQ || mph !== lastAlertMph || langChanged) {
         lastAlertDir = dirIdx;
         lastAlertDistQ = distQ;
         lastAlertWindQ = windQ;
         lastAlertMph = mph;
+        lastAlertLang = curLang;
         const distStr = distQ >= 1000 ? `${(distQ / 1000).toFixed(1)} km` : `${distQ} m`;
-        const dirStr = POINTS[dirIdx]!;
+        const dirStr = COMPASS_POINTS[curLang][dirIdx]!;
         alertData.textContent = alert.active
           ? `${dirStr} · ${distStr} · ${windQ} ${name}`
-          : `Rotazione ${dirStr} · ~${distStr}`;
+          : `${t('rotationPrefix')} ${dirStr} · ~${distStr}`;
       }
     }
 
@@ -279,21 +298,34 @@ export function createHud() {
       compassEl.classList.toggle('on', compassOn);
     }
     // GPU-composited translate3d compass (zero layout reflow!) — skipped entirely when heading is steady
-    if (compassOn && (Number.isNaN(lastRenderedHeading) || Math.abs(heading - lastRenderedHeading) > 0.0015)) {
-      lastRenderedHeading = heading;
-      for (let i = 0; i < marks.length; i++) {
-        const m = marks[i]!;
-        const diff = i * QUARTER_PI - heading;
-        const a = Math.atan2(Math.sin(diff), Math.cos(diff));
-        const opQ = Math.max(0, Math.round((1 - Math.abs(a) / 1.2) * 50));
-        const prevOpQ = markOpQ[i]!;
-        if (opQ > 0 || prevOpQ > 0) {
-          const xPx = 160 + a * 128;
-          m.style.transform = `translate3d(${xPx.toFixed(1)}px,0,0) translateX(-50%)`;
-        }
-        if (opQ !== prevOpQ) {
-          markOpQ[i] = opQ;
-          m.style.opacity = (opQ * 0.02).toFixed(2);
+    if (compassOn) {
+      const isMobile = document.body.classList.contains('is-mobile');
+      const halfW = isMobile ? 100 : 160;
+      const scale = isMobile ? 84 : 128;
+      if (halfW !== lastCompassHalfW) {
+        lastCompassHalfW = halfW;
+        lastRenderedHeading = Number.NaN;
+        markXQ.fill(-32768);
+      }
+      if (Number.isNaN(lastRenderedHeading) || Math.abs(heading - lastRenderedHeading) > 0.0015) {
+        lastRenderedHeading = heading;
+        for (let i = 0; i < marks.length; i++) {
+          const m = marks[i]!;
+          const diff = i * QUARTER_PI - heading;
+          const a = Math.atan2(Math.sin(diff), Math.cos(diff));
+          const opQ = Math.max(0, Math.round((1 - Math.abs(a) / 1.2) * 50));
+          const prevOpQ = markOpQ[i]!;
+          if (opQ > 0) {
+            const xQ = Math.round((halfW + a * scale) * 2);
+            if (xQ !== markXQ[i]!) {
+              markXQ[i] = xQ;
+              m.style.transform = `translate3d(${(xQ * 0.5).toFixed(1)}px,0,0) translateX(-50%)`;
+            }
+          }
+          if (opQ !== prevOpQ) {
+            markOpQ[i] = opQ;
+            m.style.opacity = (opQ * 0.02).toFixed(2);
+          }
         }
       }
     }
@@ -324,10 +356,13 @@ export function createHud() {
       lastGustOn = gustOn;
       gustEl.classList.toggle('on', gustOn);
     }
-    const gustInt = Math.round(wind * unit);
-    if (gustInt !== lastGustInt || unitChanged) {
-      lastGustInt = gustInt;
-      gustVal.textContent = `${gustInt} ${name}`;
+    if (gustOn) {
+      const gustInt = Math.round(wind * unit);
+      if (gustInt !== lastGustInt || mph !== lastGustMph || unitChanged) {
+        lastGustInt = gustInt;
+        lastGustMph = mph;
+        gustVal.textContent = `${gustInt} ${name}`;
+      }
     }
 
     lastMph = mph;

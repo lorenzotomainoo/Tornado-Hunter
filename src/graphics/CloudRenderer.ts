@@ -145,9 +145,9 @@ const cloudFragment = /* glsl */ `
   uniform sampler3D noise;
   uniform vec3 sunDir, sunColor, eye, flashPos;
   uniform vec2 cell, cloudShadowOffset;
-  uniform mat4 invProj, camWorld;
   uniform float time, cover, dark, flash, stormGreen, night, cloudSteps;
   varying vec2 vUv;
+  varying vec3 vRay;
 
   const float BASE = 700.0;
   const float TOP = 2700.0;
@@ -185,15 +185,16 @@ const cloudFragment = /* glsl */ `
     if (h > 0.0 && p.y < DECK_TOP) {
       vec3 q = (p + drift) * (1.0 / 3400.0);
       vec4 baseN = n4(q);
-      if (baseN.a > deckThreshold - 0.34) {
+      // weatherMap in [0,1] => coverage >= deckThreshold - 0.14; baseN.a <= coverage guarantees deck == 0.0
+      if (baseN.a > deckThreshold - 0.14) {
         float weatherMap = n4(vec3(q.x * 0.34 + 0.37, 0.25, q.z * 0.34 + 0.19)).r;
         float coverage = deckThreshold + (weatherMap - 0.5) * 0.28;
-        if (baseN.a > coverage - 0.20) {
-          vec4 detailN = n4(q * 2.55 + detailScroll);
+        if (baseN.a > coverage) {
           // Local cumulus cloud height varies naturally by weather & coverage (tall sculpted domes)
           float localSpan = mix(560.0, 940.0, clamp(cover * 0.85 + (1.0 - weatherMap) * 0.45, 0.0, 1.0));
           float hNorm = clamp((p.y - BASE) / localSpan, 0.0, 1.2);
           if (hNorm < 1.05) {
+            vec4 detailN = n4(q * 2.55 + detailScroll);
             // Flat condensation base + sculpted cauliflower dome top
             float baseFlat = smoothstep(0.0, 0.12, hNorm);
             float topDome = 1.0 - smoothstep(0.42 + detailN.g * 0.26, 1.02, hNorm);
@@ -279,7 +280,7 @@ const cloudFragment = /* glsl */ `
     float deck = 0.0;
     if (h > 0.0 && p.y < DECK_TOP) {
       float baseA = n4((p + drift) * (1.0 / 3400.0)).a;
-      if (baseA > deckThreshold - 0.08) {
+      if (baseA > deckThreshold) {
         float hNorm = clamp((p.y - BASE) * (1.0 / 820.0), 0.0, 1.0);
         float deckProfile = smoothstep(0.0, 0.14, hNorm) * (1.0 - smoothstep(0.52, 1.0, hNorm));
         deck = smoothstep(0.0, 0.34, baseA - deckThreshold) * deckProfile;
@@ -310,8 +311,7 @@ const cloudFragment = /* glsl */ `
   }
 
   void main() {
-    vec4 v = invProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
-    vec3 ray = normalize((camWorld * vec4(v.xyz / v.w, 0.0)).xyz);
+    vec3 ray = normalize(vRay);
 
     // Transparent output below horizon or in clear sky (zero work!)
     float storm = cover > 0.32 ? smoothstep(0.32, 0.78, cover) : 0.0;
@@ -388,9 +388,9 @@ const cloudFragment = /* glsl */ `
       float lobeAO = 1.0;
       float d = density(p, drift, deckThreshold, storm, rotSpeed, detailScroll, nearSupercell, fineFade, lobeAO);
       if (d > 0.006) {
-        // 2-to-3 tap macro optical depth toward sun
+        // 2-to-3 tap macro optical depth toward sun (skip far taps when near tap is already dense)
         float ds1 = densityShadow(p + sunStep1, drift, deckThreshold, storm, rotSpeed, nearSupercell);
-        float ds2 = (allowExtraTap && t < 4600.0 && through > 0.18)
+        float ds2 = (allowExtraTap && t < 4600.0 && through > 0.18 && ds1 < 0.85)
           ? densityShadow(p + sunStep2, drift, deckThreshold, storm, rotSpeed, nearSupercell)
           : ds1 * 0.80;
         float ds3 = (allowExtraTap && t < 3400.0 && through > 0.35 && ds1 + ds2 < 1.15)
@@ -452,9 +452,9 @@ const skyCompositeFragment = /* glsl */ `
   uniform sampler3D noise;
   uniform vec2 cloudTexel, cell;
   uniform vec3 zenith, sunDir, sunColor, eye, fogColor;
-  uniform mat4 invProj, camWorld;
   uniform float time, cover, dark, flash, night;
   varying vec2 vUv;
+  varying vec3 vRay;
 
   float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -463,8 +463,7 @@ const skyCompositeFragment = /* glsl */ `
   }
 
   void main() {
-    vec4 v = invProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
-    vec3 ray = normalize((camWorld * vec4(v.xyz / v.w, 0.0)).xyz);
+    vec3 ray = normalize(vRay);
 
     if (ray.y <= 0.0) {
       vec3 gCol = mix(fogColor, fogColor * 0.55, smoothstep(0.0, -0.25, ray.y));
@@ -589,43 +588,49 @@ export function createSky(renderer: THREE.WebGLRenderer, weather: Weather) {
 
   const flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const quadGeo = new THREE.PlaneGeometry(2, 2);
-  const quadVert = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+  // Perspective view ray is strictly affine across NDC -> compute invProj & camWorld once per vertex instead of per pixel!
+  const quadVert = /* glsl */ `
+    uniform mat4 invProj, camWorld;
+    varying vec2 vUv;
+    varying vec3 vRay;
+    void main() {
+      vUv = uv;
+      vec4 v = invProj * vec4(position.xy, 1.0, 1.0);
+      vRay = (camWorld * vec4(v.xyz / v.w, 0.0)).xyz;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }
+  `;
 
+  const cloudMat = new THREE.ShaderMaterial({
+    uniforms: cloudUniforms,
+    fragmentShader: cloudFragment,
+    depthTest: false,
+    depthWrite: false,
+    vertexShader: quadVert,
+  });
   const cloudScene = new THREE.Scene();
-  cloudScene.add(
-    new THREE.Mesh(
-      quadGeo,
-      new THREE.ShaderMaterial({
-        uniforms: cloudUniforms,
-        fragmentShader: cloudFragment,
-        depthTest: false,
-        depthWrite: false,
-        vertexShader: quadVert,
-      }),
-    ),
-  );
+  cloudScene.add(new THREE.Mesh(quadGeo, cloudMat));
 
+  const compositeMat = new THREE.ShaderMaterial({
+    uniforms: compositeUniforms,
+    fragmentShader: skyCompositeFragment,
+    depthTest: false,
+    depthWrite: false,
+    vertexShader: quadVert,
+  });
   const compositeScene = new THREE.Scene();
-  compositeScene.add(
-    new THREE.Mesh(
-      quadGeo,
-      new THREE.ShaderMaterial({
-        uniforms: compositeUniforms,
-        fragmentShader: skyCompositeFragment,
-        depthTest: false,
-        depthWrite: false,
-        vertexShader: quadVert,
-      }),
-    ),
-  );
+  compositeScene.add(new THREE.Mesh(quadGeo, compositeMat));
 
   const cell = new THREE.Vector2(900, 2800);
   const size = new THREE.Vector2();
   const lastCamQuat = new THREE.Quaternion();
   const lastCamPos = new THREE.Vector3();
   const lastSunDir = new THREE.Vector3();
+  const lastCell = new THREE.Vector2();
   let lastCamFov = -1;
   let lastCover = -1;
+  let lastDark = -1;
+  let lastStormGreen = -1;
   let lastNight = -1;
   let cloudScale = 0.48;
   let maxCloudPixels = 440000;
@@ -699,7 +704,10 @@ export function createSky(renderer: THREE.WebGLRenderer, weather: Weather) {
     const weatherSteady =
       env.flash.value < 0.02 &&
       Math.abs(env.cover.value - lastCover) < 0.002 &&
+      Math.abs(env.dark.value - lastDark) < 0.002 &&
+      Math.abs(env.stormGreen.value - lastStormGreen) < 0.002 &&
       Math.abs(env.night.value - lastNight) < 0.002 &&
+      lastCell.distanceToSquared(sharedCell.value) < 4.0 &&
       env.sunDir.value.dot(lastSunDir) > 0.999999;
 
     if (renderedOnce && !resized && fovSame && weatherSteady) {
@@ -717,7 +725,10 @@ export function createSky(renderer: THREE.WebGLRenderer, weather: Weather) {
     lastCamPos.copy(camera.position);
     lastCamFov = camera.fov;
     lastCover = env.cover.value;
+    lastDark = env.dark.value;
+    lastStormGreen = env.stormGreen.value;
     lastNight = env.night.value;
+    lastCell.copy(sharedCell.value);
     lastSunDir.copy(env.sunDir.value);
     renderedOnce = true;
 
@@ -726,6 +737,8 @@ export function createSky(renderer: THREE.WebGLRenderer, weather: Weather) {
     sharedEye.value.copy(camera.position);
 
     const prevRT = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    renderer.autoClear = false;
     // Skip volumetric cloud pass completely on clear skies (cover < 0.04)
     if (env.cover.value >= 0.04) {
       renderer.setRenderTarget(cloudTarget);
@@ -733,12 +746,22 @@ export function createSky(renderer: THREE.WebGLRenderer, weather: Weather) {
     }
     renderer.setRenderTarget(target);
     renderer.render(compositeScene, flat);
+    renderer.autoClear = prevAutoClear;
     renderer.setRenderTarget(prevRT);
+  }
+
+  function dispose(): void {
+    cloudTarget.dispose();
+    target.dispose();
+    quadGeo.dispose();
+    cloudMat.dispose();
+    compositeMat.dispose();
   }
 
   return {
     render,
     applyQuality,
+    dispose,
     follow: (x: number, z: number) => cell.set(x, z),
     texture: target.texture,
     cell: sharedCell.value,

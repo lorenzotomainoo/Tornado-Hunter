@@ -1,5 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import type { ImpactMaterial } from '../audio/audio';
 import type { VortexSample } from '../graphics/TornadoRenderer';
 import type { createRoads, Sample } from '../roads/roads';
 
@@ -68,7 +69,7 @@ export function createPhysics(
     .setAdditionalMassProperties(1800, { x: 0, y: -0.35, z: 0 }, { x: 3900, y: 4300, z: 1300 }, { x: 0, y: 0, z: 0, w: 1 })
     .setAngularDamping(0.5).setLinearDamping(0.03).setCanSleep(false));
   // Chassis hull matched to the Raptor Crew Cab pickup bumpers & fenders (high clearance for hills)
-  world.createCollider(
+  const chassisCollider = world.createCollider(
     RAPIER.ColliderDesc.cuboid(1.0, 0.5, 2.55)
       .setTranslation(0, 0.25, 0)
       .setFriction(0.35)
@@ -114,6 +115,27 @@ export function createPhysics(
   const groundVerts = new Float32Array((GROUND_N + 1) * (GROUND_N + 1) * 3);
   let vortexTime = 0;
   let inVortex = false;
+  let contactFound = false;
+  let contactPropLabel: string | undefined;
+
+  const onContactManifold = (manifold: RAPIER.TempContactManifold) => {
+    if (manifold.numSolverContacts() > 0 || manifold.numContacts() > 0) {
+      contactFound = true;
+    }
+  };
+
+  const onChassisContact = (other: RAPIER.Collider) => {
+    if (contactPropLabel !== undefined) return;
+    const idx = colliderHandleToIndex.get(other.handle);
+    if (idx === undefined) return;
+    const spec = lastPropSpecs[idx];
+    if (!spec) return;
+    contactFound = false;
+    world.contactPair(chassisCollider, other, onContactManifold);
+    if (contactFound) {
+      contactPropLabel = spec.label ?? 'structure';
+    }
+  };
 
   // Direct-mapped 256x256 terrain height cache: O(1), zero GC, collision-free across 512m x 512m
   const cacheGX = new Int32Array(CACHE_SIZE);
@@ -161,7 +183,44 @@ export function createPhysics(
   }
 
   let accumulator = 0, steer = 0;
+  let pendingImpactIntensity = 0;
+  let pendingImpactMaterial: ImpactMaterial = 'structure';
+  let postPlaceGraceSteps = 0;
   const state = { speed: 0, surface: 'field' as 'asphalt' | 'dirt' | 'field', steer: 0, grounded: true };
+
+  function classifyPropMaterial(label?: string): ImpactMaterial {
+    if (!label) return 'structure';
+    if (label === 'hay_round' || label === 'hay_rect' || label === 'elevator_sacks') return 'soft';
+    if (
+      label === 'oak' ||
+      label === 'meadow' ||
+      label === 'poplar' ||
+      label === 'pole' ||
+      label === 'fence' ||
+      label === 'crate'
+    ) {
+      return 'wood';
+    }
+    if (
+      label === 'sign' ||
+      label === 'barrel' ||
+      label === 'gas_station_island' ||
+      label === 'gas_station_totem' ||
+      label === 'gas_station_air' ||
+      label === 'farm_silo' ||
+      label === 'elevator_bins'
+    ) {
+      return 'metal';
+    }
+    return 'structure';
+  }
+
+  function recordImpact(intensity: number, material: ImpactMaterial): void {
+    if (intensity > pendingImpactIntensity) {
+      pendingImpactIntensity = intensity;
+      pendingImpactMaterial = material;
+    }
+  }
 
   function place(x: number, z: number, yaw: number): void {
     const h = roads.sample(x + origin.x, z + origin.z, tmpSample).height;
@@ -176,6 +235,8 @@ export function createPhysics(
     inVortex = false;
     accumulator = 0;
     steer = 0;
+    pendingImpactIntensity = 0;
+    postPlaceGraceSteps = 45; // ignore initial drop-to-ground settle after spawn/teleport/reset
     state.steer = 0;
     state.speed = 0;
     read();
@@ -186,8 +247,15 @@ export function createPhysics(
 
   function step(input: Input): void {
     const v = body.linvel();
+    const vx0 = Number.isFinite(v.x) ? v.x : 0;
+    const vy0 = Number.isFinite(v.y) ? v.y : 0;
+    const vz0 = Number.isFinite(v.z) ? v.z : 0;
+    if (vx0 !== v.x || vy0 !== v.y || vz0 !== v.z) {
+      tmpVec3.x = vx0; tmpVec3.y = vy0; tmpVec3.z = vz0;
+      body.setLinvel(tmpVec3, true);
+    }
     tmpForward.set(0, 0, 1).applyQuaternion(curRot);
-    tmpLinvel.set(v.x, v.y, v.z);
+    tmpLinvel.set(vx0, vy0, vz0);
     let groundedWheels = 0;
     for (let i = 0; i < 4; i++) {
       if (vehicle.wheelIsInContact(i)) groundedWheels++;
@@ -220,9 +288,19 @@ export function createPhysics(
     body.resetTorques(true);
 
     const av = body.angvel();
-    tmpAngvel.set(av.x, av.y, av.z);
+    const avx0 = Number.isFinite(av.x) ? av.x : 0;
+    const avy0 = Number.isFinite(av.y) ? av.y : 0;
+    const avz0 = Number.isFinite(av.z) ? av.z : 0;
+    if (avx0 !== av.x || avy0 !== av.y || avz0 !== av.z) {
+      tmpVec3.x = avx0; tmpVec3.y = avy0; tmpVec3.z = avz0;
+      body.setAngvel(tmpVec3, true);
+    }
+    tmpAngvel.set(avx0, avy0, avz0);
     const agl = curPos.y - s.height;
     let capture = 0;
+    let appliedForceX = 0;
+    let appliedForceY = 0;
+    let appliedForceZ = 0;
 
     if (sampleVortex) {
       const vx = sampleVortex(curPos.x, curPos.z, tmpVortex);
@@ -258,11 +336,14 @@ export function createPhysics(
 
           // Apply clean center-of-mass aerodynamic suction + orbital acceleration (NO manic lever-arm spin!)
           const gainXZ = 2.7 * capture;
-          tmpForce.x = MASS * (desVx - v.x) * gainXZ;
-          tmpForce.z = MASS * (desVz - v.z) * gainXZ;
+          tmpForce.x = MASS * (desVx - vx0) * gainXZ;
+          tmpForce.z = MASS * (desVz - vz0) * gainXZ;
           // Smooth upward lift balancing gravity + vertical spring-damper toward target altitude
-          const liftAccel = 9.81 * Math.min(1.0, capture * 1.45) + (targetY - curPos.y) * 2.2 * capture - v.y * 1.55 * capture;
+          const liftAccel = 9.81 * Math.min(1.0, capture * 1.45) + (targetY - curPos.y) * 2.2 * capture - vy0 * 1.55 * capture;
           tmpForce.y = MASS * THREE.MathUtils.clamp(liftAccel, -16, 36);
+          appliedForceX += tmpForce.x;
+          appliedForceY += tmpForce.y;
+          appliedForceZ += tmpForce.z;
           body.addForce(tmpForce, true);
 
           // Realistic heavy suspended rotation: follows counter-clockwise orbit yaw gently with slow weighted banking
@@ -294,6 +375,8 @@ export function createPhysics(
             tmpForce.x = vx.windX * dragFactor;
             tmpForce.y = 0;
             tmpForce.z = vx.windZ * dragFactor;
+            appliedForceX += tmpForce.x;
+            appliedForceZ += tmpForce.z;
             body.addForce(tmpForce, true);
           }
         }
@@ -316,9 +399,11 @@ export function createPhysics(
 
         // Gentle self-righting aerodynamic torque + realistic air drag while airborne so it lands upright and drivable
         if (agl > 1.5) {
-          tmpForce.x = -v.x * MASS * 0.22;
+          tmpForce.x = -vx0 * MASS * 0.22;
           tmpForce.y = 0;
-          tmpForce.z = -v.z * MASS * 0.22;
+          tmpForce.z = -vz0 * MASS * 0.22;
+          appliedForceX += tmpForce.x;
+          appliedForceZ += tmpForce.z;
           body.addForce(tmpForce, true);
 
           tmpUp.set(0, 1, 0).applyQuaternion(curRot);
@@ -330,7 +415,7 @@ export function createPhysics(
             tmpTorque.z = tmpRightAxis.z * 6500 - tmpAngvel.z * 2800;
             body.addTorque(tmpTorque, true);
           }
-        } else if (spinMag < 0.25) {
+        } else if (spinMag < 0.6) {
           inVortex = false;
         }
       }
@@ -338,9 +423,119 @@ export function createPhysics(
 
     vehicle.updateVehicle(STEP);
     updateGround();
+    const preLv = body.linvel();
+    const preVx = Number.isFinite(preLv.x) ? preLv.x : 0;
+    const preVy = Number.isFinite(preLv.y) ? preLv.y : 0;
+    const preVz = Number.isFinite(preLv.z) ? preLv.z : 0;
     world.step();
     prevPos.copy(curPos); prevRot.copy(curRot);
     read();
+
+    // NaN / extreme-velocity stability guard so violent tornado or pinch contacts never corrupt rigid body state
+    if (
+      !Number.isFinite(curPos.x) ||
+      !Number.isFinite(curPos.y) ||
+      !Number.isFinite(curPos.z) ||
+      !Number.isFinite(curRot.x) ||
+      !Number.isFinite(curRot.y) ||
+      !Number.isFinite(curRot.z) ||
+      !Number.isFinite(curRot.w)
+    ) {
+      curPos.copy(prevPos);
+      curRot.copy(prevRot);
+      body.setTranslation(curPos, true);
+      body.setRotation(curRot, true);
+      body.setLinvel(ZERO_VEC3, true);
+      body.setAngvel(ZERO_VEC3, true);
+      return;
+    }
+
+    const postLv = body.linvel();
+    let postVx = Number.isFinite(postLv.x) ? postLv.x : 0;
+    let postVy = Number.isFinite(postLv.y) ? postLv.y : 0;
+    let postVz = Number.isFinite(postLv.z) ? postLv.z : 0;
+    let velClamped = postVx !== postLv.x || postVy !== postLv.y || postVz !== postLv.z;
+    const postHoriz = Math.hypot(postVx, postVz);
+    if (postHoriz > 52) {
+      const k = 52 / postHoriz;
+      postVx *= k;
+      postVz *= k;
+      velClamped = true;
+    }
+    if (postVy > 38) {
+      postVy = 38;
+      velClamped = true;
+    } else if (postVy < -36) {
+      postVy = -36;
+      velClamped = true;
+    }
+    if (velClamped) {
+      tmpVec3.x = postVx; tmpVec3.y = postVy; tmpVec3.z = postVz;
+      body.setLinvel(tmpVec3, true);
+    }
+
+    if (postPlaceGraceSteps > 0) {
+      postPlaceGraceSteps--;
+    } else if (capture <= 0.05) {
+      // Subtract known external forces & gravity so dv reflects PURE collision impulse (zero false wind/slope triggers)
+      const invMassStep = STEP / MASS;
+      const expVx = preVx + appliedForceX * invMassStep;
+      const expVy = preVy + (appliedForceY * invMassStep - 9.81 * STEP);
+      const expVz = preVz + appliedForceZ * invMassStep;
+      const dvHoriz = Math.hypot(postVx - expVx, postVz - expVz);
+      const dvUp = postVy - expVy;
+
+      if (dvHoriz >= 1.35) {
+        // 1. O(1) exact narrowphase contact check against active prop colliders (ignores ground trimesh!)
+        contactPropLabel = undefined;
+        world.contactPairsWith(chassisCollider, onChassisContact);
+        let hitLabel: string | undefined = contactPropLabel;
+
+        // 2. Tight 2D OBB/cylinder proximity fallback (handles single-step high-speed bounce off thin poles/fences)
+        if (hitLabel === undefined) {
+          let bestDist = 2.85;
+          const wxNow = curPos.x + origin.x;
+          const wzNow = curPos.z + origin.z;
+          const wyNow = curPos.y;
+          for (let i = 0; i < activeIndices.length; i++) {
+            const spec = lastPropSpecs[activeIndices[i]!];
+            if (!spec) continue;
+            if (Math.abs(wyNow - spec.wy) > spec.hy + 1.25) continue;
+            const dx = wxNow - spec.wx;
+            const dz = wzNow - spec.wz;
+            let distToSurf: number;
+            if (spec.kind === 'cylinder') {
+              distToSurf = Math.hypot(dx, dz) - spec.hx;
+            } else {
+              const cosY = Math.cos(spec.yaw);
+              const sinY = Math.sin(spec.yaw);
+              const lx = dx * cosY - dz * sinY;
+              const lz = dx * sinY + dz * cosY;
+              const ox = Math.max(0, Math.abs(lx) - spec.hx);
+              const oz = Math.max(0, Math.abs(lz) - spec.hz);
+              distToSurf = Math.hypot(ox, oz);
+            }
+            if (distToSurf < bestDist) {
+              bestDist = distToSurf;
+              hitLabel = spec.label ?? 'structure';
+            }
+          }
+        }
+
+        if (hitLabel !== undefined) {
+          const intensity = THREE.MathUtils.clamp((dvHoriz - 1.05) / 13.5, 0.14, 1.0);
+          recordImpact(intensity, classifyPropMaterial(hitLabel));
+        } else if (dvHoriz >= 5.8) {
+          // Pure terrain/embankment crash (no hills/curbs/bumps false positives!)
+          const intensity = THREE.MathUtils.clamp((dvHoriz - 4.8) / 12.0, 0.2, 0.92);
+          recordImpact(intensity, 'structure');
+        }
+      } else if (dvUp >= 6.8) {
+        // Heavy vertical landing slam (e.g. after drop/jump or tornado release)
+        const intensity = THREE.MathUtils.clamp((dvUp - 5.5) / 12.0, 0.18, 0.92);
+        recordImpact(intensity, 'structure');
+      }
+    }
   }
 
   function update(dt: number, input: Input): void {
@@ -354,6 +549,7 @@ export function createPhysics(
 
   // Spatially indexed + incrementally diffed local pool of static Rapier3D solid prop colliders around the vehicle
   const activeColliders = new Map<number, RAPIER.Collider>();
+  const colliderHandleToIndex = new Map<number, number>();
   const activeIndices: number[] = [];
   const propGrid = new Map<number, number[]>();
   const propGridPool: number[][] = [];
@@ -370,6 +566,7 @@ export function createPhysics(
       if (col) world.removeCollider(col, false);
     }
     activeColliders.clear();
+    colliderHandleToIndex.clear();
     activeIndices.length = 0;
   }
 
@@ -440,7 +637,10 @@ export function createPhysics(
         const dz = s.wz - wz;
         if (dx * dx + dz * dz > PROP_EXIT_DIST_SQ) {
           const col = activeColliders.get(idx);
-          if (col) world.removeCollider(col, false);
+          if (col) {
+            colliderHandleToIndex.delete(col.handle);
+            world.removeCollider(col, false);
+          }
           activeColliders.delete(idx);
         } else {
           activeIndices[write++] = idx;
@@ -467,7 +667,9 @@ export function createPhysics(
           const dx = s.wx - wx;
           const dz = s.wz - wz;
           if (dx * dx + dz * dz > PROP_ENTER_DIST_SQ) continue;
-          activeColliders.set(idx, createPropCollider(s, ox, oz));
+          const col = createPropCollider(s, ox, oz);
+          activeColliders.set(idx, col);
+          colliderHandleToIndex.set(col.handle, idx);
           activeIndices.push(idx);
         }
       }
@@ -480,12 +682,21 @@ export function createPhysics(
     prevPos.x -= dx; prevPos.z -= dz;
     position.x -= dx; position.z -= dz;
     body.setTranslation(curPos, true);
+    postPlaceGraceSteps = Math.max(postPlaceGraceSteps, 3); // prevent false-positive impacts from trimesh/collider rebase
     centreX = Infinity;
     updateGround();
     // Flush colliders (scene-space coordinates shifted) & re-populate from already-built world-space propGrid
     clearAllPropColliders();
     lastPropWX = Infinity;
     if (lastPropSpecs.length > 0) syncPropColliders(lastPropSpecs, lastPropVer);
+  }
+
+  function consumeImpact(out: { intensity: number; material: ImpactMaterial }): boolean {
+    if (pendingImpactIntensity <= 0.01) return false;
+    out.intensity = pendingImpactIntensity;
+    out.material = pendingImpactMaterial;
+    pendingImpactIntensity = 0;
+    return true;
   }
 
   return {
@@ -496,6 +707,7 @@ export function createPhysics(
     place,
     shift,
     syncPropColliders,
+    consumeImpact,
     get activePropColliderCount() {
       return activeColliders.size;
     },

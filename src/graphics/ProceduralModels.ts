@@ -368,7 +368,8 @@ export function buildHayBaleAssets(wrapFog: (m: THREE.MeshStandardMaterial) => T
         y = (y / radialDist) * newR;
         z = (z / radialDist) * newR;
       }
-      uv.setXY(i, ((theta + Math.PI) / (Math.PI * 2)) * 2.0, ((x + halfLen) / (halfLen * 2)) * 1.5);
+      // Preserve LatheGeometry's seam-matched circumferential UV (avoids atan2 branch-cut smearing across a barrel strip!)
+      uv.setXY(i, uv.getX(i) * 2.0, ((x + halfLen) / (halfLen * 2)) * 1.5);
       tmpC.copy(cCrev).lerp(cCrn, THREE.MathUtils.clamp(0.62 + n * 0.35 + twG * 18, 0.32, 1));
     }
     if (y < flatBottomY + 0.09) {
@@ -2244,6 +2245,7 @@ export function buildSculptedSunflowerGeometry(lod: 'hero' | 'far'): THREE.Buffe
       pp.setX(i, u * pWid * 0.5 * prof);
       pp.setZ(i, Math.sin(v * Math.PI * 0.65) * pLen * 0.14 - Math.pow(v, 2.2) * pLen * 0.18 + Math.abs(u) * 0.008);
     }
+    petalProto.computeVertexNormals();
     const rings = [
       { count: 10, zOff: 0.004, tilt: -0.06, sc: 1.0 },
       { count: 8, zOff: 0.011, tilt: 0.12, sc: 0.90 },
@@ -2278,6 +2280,7 @@ export function buildSculptedSunflowerGeometry(lod: 'hero' | 'far'): THREE.Buffe
       rp.setXYZ(i, x * wave, y * wave, outer ? -0.015 : 0.01);
       ru.setXY(i, 0.5, outer ? 0.92 : 0.08);
     }
+    ringGeo.computeVertexNormals();
     ringGeo.applyMatrix4(headMat);
     pushGeo(ringGeo, 0, 1, 1.0, 0);
   }
@@ -2359,6 +2362,7 @@ export function buildSculptedWheatClumpGeometry(): THREE.BufferGeometry {
       lp.setX(i, lp.getX(i) * taper);
       lp.setZ(i, Math.sin(u * Math.PI * 0.75) * lLen * 0.28 - u * u * lLen * 0.38);
     }
+    lg.computeVertexNormals();
     lg.rotateX(Math.PI * 0.45);
     lg.rotateY(Math.atan2(dx, dz));
     lg.translate(origin.x, origin.y, origin.z);

@@ -205,7 +205,7 @@ const CinemaGradeShader = {
       // Vibrance: lifts muted colours without over-saturating the ones already vivid
       float l2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
       float chroma = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
-      col = mix(vec3(l2), col, 1.0 + (1.0 - chroma) * 0.6 * (1.0 - horror));
+      col = mix(vec3(l2), col, 1.0 + (1.0 - chroma) * 0.45 * (1.0 - horror));
 
       // Night storm grading (skipped coherently in daytime / clear weather!)
       if (horror > 0.001) {
@@ -216,9 +216,17 @@ const CinemaGradeShader = {
       }
       col = clamp(col, 0.0, 1.0);
 
+      // Filmic shoulder: bright skies and paint glints keep detail instead of clipping
+      vec3 hi = max(col - 0.8, 0.0);
+      col -= hi * hi * 1.1;
+      // Aerial warmth from the top of the frame on clear days
+      col += vec3(0.020, 0.010, 0.0) * smoothstep(0.45, 1.0, vUv.y) * (1.0 - horror) * (1.0 - col);
+
       // Gentle optical vignette framing the storm horizon
-      float vig = 1.0 - vignetteAmt * smoothstep(0.24, 0.95, r2 * 2.1);
-      col *= vig;
+      if (vignetteAmt > 0.001) {
+        float vig = 1.0 - vignetteAmt * smoothstep(0.24, 0.95, r2 * 2.1);
+        col *= vig;
+      }
 
       // Linear -> sRGB display encoding (ZERO noise/grain -> 100% stipple-free shadows!)
       col = pow(max(col, vec3(0.0)), vec3(0.45454545));
@@ -235,7 +243,9 @@ function createFullscreenTriangle(): THREE.BufferGeometry {
 }
 
 function smoothstepJS(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  const span = edge1 - edge0;
+  if (Math.abs(span) < 1e-6) return x >= edge1 ? 1 : 0;
+  const t = Math.max(0, Math.min(1, (x - edge0) / span));
   return t * t * (3 - 2 * t);
 }
 
@@ -534,7 +544,7 @@ export class PostProcessingPipeline {
     const now = performance.now();
     const ms = this.lastT > 0 ? now - this.lastT : 0;
     this.lastT = now;
-    if (ms <= 0 || ms > 100 || this.lastW <= 0 || this.lastH <= 0) return;
+    if (!Number.isFinite(ms) || ms <= 0 || ms > 100 || this.lastW <= 0 || this.lastH <= 0) return;
     this.avgMs += (ms - this.avgMs) * 0.08;
     this.hold -= ms / 1000;
     if (this.hold > 0) return;
@@ -615,7 +625,7 @@ export class PostProcessingPipeline {
     // Pass 3: Single full-res CinemaGradeShader (CAS + HDR Bloom composite + ACES + weather grade + sRGB)
     const u = this.gradeMat.uniforms;
     u.tDiffuse!.value = this.sceneRT.texture;
-    u.bloomStrength!.value = this.bloomEnabled ? this.bloomStrength : 0.0;
+    u.bloomStrength!.value = this.bloomEnabled && this.bloomStrength > 0.001 ? this.bloomStrength : 0.0;
     u.exposure!.value = weather.exposure + flash * 0.20;
     u.caEff!.value = this.caBaseAmt * (1 + flash * 1.4);
 
@@ -627,7 +637,7 @@ export class PostProcessingPipeline {
       (1 + (1.01 - 1) * sg) * (1 + (0.94 - 1) * ng),
       (1 + (0.99 - 1) * sg) * (1 + (1.12 - 1) * ng),
     );
-    u.satAmt!.value = 1.42 + (1.08 - 1.42) * (dark * 0.55);
+    u.satAmt!.value = 1.27 + (1.04 - 1.27) * (dark * 0.55);
     u.punch!.value = 0.14 + 0.15 * (1 - night) * (1 - dark);
     u.horror!.value = night * smoothstepJS(0.3, 0.8, dark);
 
@@ -637,6 +647,7 @@ export class PostProcessingPipeline {
       this.renderer.render(this.quadScene, this.quadCamera);
       this.smaaPass.renderToScreen = true;
       this.smaaPass.render(this.renderer, this.smaaInputRT, this.smaaInputRT, 0, false);
+      this.renderer.setRenderTarget(null);
     } else {
       this.renderer.setRenderTarget(null);
       this.renderer.render(this.quadScene, this.quadCamera);
@@ -654,6 +665,8 @@ export class PostProcessingPipeline {
     this.gradeMat.dispose();
     this.quadGeo.dispose();
     this.smaaInputRT?.dispose();
+    this.smaaInputRT = null;
     this.smaaPass?.dispose();
+    this.smaaPass = null;
   }
 }

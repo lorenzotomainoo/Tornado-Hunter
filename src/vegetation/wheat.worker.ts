@@ -49,8 +49,8 @@ self.onmessage = (e: MessageEvent<{ seed: number; minX: number; minZ: number }>)
           presence[cjRow + (i >> 3)]! |= 5; // bit 0 (wheat) + bit 2 (tall wheat for far cards)
         } else if (type === 2) {
           presence[cjRow + (i >> 3)]! |= 1; // bit 0 only (short stubble; far cards skip it)
-        } else if (type === 4 && density >= 0.25) {
-          presence[cjRow + (i >> 3)]! |= 2; // bit 1 (sunflowers)
+        } else if (type === 4) {
+          presence[cjRow + (i >> 3)]! |= 2; // bit 1 (sunflowers; >=0.18 matches bilinear boundary interpolation)
         }
       }
     }

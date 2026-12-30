@@ -107,17 +107,17 @@
     {
       "mimeType": "image/jpeg",
       "name": "wooden_crate_01_nor_gl",
-      "uri": "textures/wooden_crate_01_nor_gl_1k.jpg"
+      "uri": "textures/nor.jpg"
     },
     {
       "mimeType": "image/jpeg",
       "name": "wooden_crate_01_diff",
-      "uri": "textures/wooden_crate_01_diff_1k.jpg"
+      "uri": "textures/diff.jpg"
     },
     {
       "mimeType": "image/jpeg",
       "name": "wooden_crate_01_metal-wooden_crate_01_rough",
-      "uri": "textures/wooden_crate_01_arm_1k.jpg"
+      "uri": "textures/arm.jpg"
     }
   ],
   "accessors": [
@@ -307,7 +307,7 @@
   "buffers": [
     {
       "byteLength": 189408,
-      "uri": "wooden_crate_01.bin"
+      "uri": "wooden_crate.bin"
     }
   ]
 }

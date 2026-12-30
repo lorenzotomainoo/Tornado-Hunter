@@ -118,11 +118,13 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
         }
 
         // Dual-frequency rotated anti-tiling sample over Texture2DArray layers (0=asphalt, 1=mud, 2=soil, 3=grass)
-        vec3 sampleLayerOpt(vec2 uv, float layer, float blendMask, bool dualTap) {
-          vec3 col = texture(tTerrainDiff, vec3(uv, layer)).rgb;
+        // Uses explicit uniform-flow screen derivatives (textureGrad) to eliminate mip-level glitches & HLSL X4000 warnings at road edges
+        vec3 sampleLayerGrad(vec2 uv, vec2 dUvX, vec2 dUvY, float layer, float blendMask, bool dualTap) {
+          vec3 col = textureGrad(tTerrainDiff, vec3(uv, layer), dUvX, dUvY).rgb;
           if (dualTap) {
-            vec2 uv2 = mat2(0.8, -0.6, 0.6, 0.8) * (uv * 0.41 + vec2(13.7, 7.3));
-            vec3 b = texture(tTerrainDiff, vec3(uv2, layer)).rgb;
+            mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
+            vec2 uv2 = rot * (uv * 0.41 + vec2(13.7, 7.3));
+            vec3 b = textureGrad(tTerrainDiff, vec3(uv2, layer), rot * (dUvX * 0.41), rot * (dUvY * 0.41)).rgb;
             col = mix(col, b, blendMask);
           }
           return col;
@@ -137,6 +139,14 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
         '#include <map_fragment>',
         /* glsl */ `
         vec2 wp = vWorldPos.xz + originMod;
+        // Precompute ALL screen-space derivatives in uniform top-level flow (zero non-uniform quad-boundary dark blocks on road edges!)
+        vec2 dWpX = dFdx(wp);
+        vec2 dWpY = dFdy(wp);
+        float roadEdgeFw = max(fwidth(vRoad.x), 0.025);
+        float roadCenterFw = max(fwidth(vRoad.z), 0.03);
+        float dRoadZX = dFdx(vRoad.z);
+        float dRoadZY = dFdy(vRoad.z);
+
         float distCam = length(cameraPosition - vWorldPos);
         float detailFade = 1.0 - smoothstep(20.0, 86.0, distCam);
         bool needDetailNorm = distCam < 88.0;
@@ -144,23 +154,43 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
         bool needFieldAntiTile = distCam < 260.0;
         bool needRoadAntiTile = distCam < 95.0;
 
+        vec2 wpRot = mat2(0.8, -0.6, 0.6, 0.8) * wp;
         float macro1 = terrainNoise(wp * 0.017);
-        float macro2 = terrainNoise(wp * 0.071 + vec2(4.2, -9.1));
+        float macro2 = terrainNoise(wpRot * 0.071 + vec2(4.2, -9.1));
         float antiTileBlend = smoothstep(0.2, 0.8, macro1 * 0.65 + macro2 * 0.35);
-
-        vec2 uvAsph = wp * 0.24;
-        vec2 uvMud = wp * 0.28;
-        vec2 uvSoil = wp * 0.22;
-        vec2 uvGrass = wp * 0.16;
 
         float asphMask = 1.0 - smoothstep(-0.14, 0.14, vRoad.x);
         float dirtMask = 1.0 - smoothstep(-0.22, 0.28, vRoad.y);
-        // Gate toroidal 256m trail lookup to valid range (saves 1 texture fetch on distant terrain & prevents wraparound)
-        float wheelTrack = distCam < 120.0
-          ? texture2D(trail, vWorldPos.xz / 256.0).r * (1.0 - smoothstep(100.0, 120.0, distCam))
+        float onRoad = max(asphMask, dirtMask);
+
+        // Toroidal 256m RG trail texture: .r = wheel tracks / flattened wheat, .g = tractor plowed furrows.
+        // Fade completes by 106m from camera (< 128m toroidal half-window even with 18m chase-cam offset -> zero wraparound!).
+        // Organic UV warp within 85m breaks up 0.5m binary wheel-track texels; textureLod avoids non-uniform mip warnings.
+        vec2 trailRG = vec2(0.0);
+        if (distCam < 106.0) {
+          float trailFade = 1.0 - smoothstep(82.0, 106.0, distCam);
+          vec2 trailWp = wp;
+          if (distCam < 85.0) {
+            float warpAmt = (1.0 - smoothstep(55.0, 85.0, distCam)) * 0.24;
+            trailWp += vec2(
+              terrainNoise(wpRot * 1.9 + vec2(3.7, 1.9)) - 0.5,
+              terrainNoise(wpRot * 1.9 + vec2(-5.3, 8.1)) - 0.5
+            ) * warpAmt;
+          }
+          trailRG = textureLod(trail, trailWp / 256.0, 0.0).rg * trailFade;
+        }
+        float trackOrganic = 0.0;
+        float wheelTrack = 0.0;
+        if (trailRG.r > 0.005) {
+          trackOrganic = terrainNoise(wpRot * 1.35 + vec2(2.1, -6.4));
+          wheelTrack = smoothstep(0.14, 0.84, trailRG.r + (trackOrganic - 0.5) * 0.22);
+        }
+        float offRoadShoulder = smoothstep(0.20, 1.35, min(vRoad.x, vRoad.y));
+        float plowedFurrow = trailRG.g > 0.02
+          ? smoothstep(0.04, 0.42, trailRG.g) * offRoadShoulder * (1.0 - onRoad)
           : 0.0;
-        float scour = texture2D(track, wp / 2048.0).r * (1.0 - asphMask * 0.85);
-        float slopeMask = smoothstep(0.965, 0.86, vWorldNorm.y);
+        float scour = textureLod(track, wp / 2048.0, 0.0).r * (1.0 - asphMask * 0.85);
+        float slopeMask = smoothstep(0.955, 0.84, vWorldNorm.y);
 
         vec3 groundAlbedo = vec3(0.0);
         vec3 groundArm = vec3(0.85, 0.85, 0.0);
@@ -171,21 +201,27 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
 
         // Layer 2 (soil) & Layer 3 (grass) skipped completely on solid asphalt interior
         if (asphMask < 0.999) {
-          soilDiff = sampleLayerOpt(uvSoil, 2.0, antiTileBlend, needFieldAntiTile);
-          if (needArm) soilArm = texture(tTerrainArm, vec3(uvSoil, 2.0)).rgb;
-          if (needDetailNorm) soilNor = decodeNorm(texture(tTerrainNor, vec3(uvSoil, 2.0)).rgb);
+          vec2 uvSoil = wp * 0.22;
+          vec2 dSoilX = dWpX * 0.22;
+          vec2 dSoilY = dWpY * 0.22;
+          soilDiff = sampleLayerGrad(uvSoil, dSoilX, dSoilY, 2.0, antiTileBlend, needFieldAntiTile);
+          if (needArm) soilArm = textureGrad(tTerrainArm, vec3(uvSoil, 2.0), dSoilX, dSoilY).rgb;
+          if (needDetailNorm) soilNor = decodeNorm(textureGrad(tTerrainNor, vec3(uvSoil, 2.0), dSoilX, dSoilY).rgb);
 
           float plowedMask = smoothstep(0.32, 0.18, vFieldColor.r + vFieldColor.g);
-          float grassMix = (1.0 - plowedMask) * (1.0 - slopeMask * 0.85) * (0.45 + 0.4 * macro2);
+          float grassMix = (1.0 - plowedMask) * (1.0 - slopeMask * 0.78) * (0.45 + 0.4 * macro2);
           float nearestRoad = min(vRoad.x, vRoad.y);
-          float vergeMask = 1.0 - smoothstep(0.6, 3.2, nearestRoad);
+          float vergeMask = 1.0 - smoothstep(0.35, 3.4 + (macro2 - 0.5) * 1.1, nearestRoad);
 
           vec3 fieldTint = mix(vFieldColor * 1.45, vec3(1.0), 0.35);
           // Skip all 4 grass texture taps on pure plowed fields and solid dirt roads!
           if (dirtMask < 0.999 && (grassMix > 0.005 || vergeMask > 0.005)) {
-            vec3 grassDiff = sampleLayerOpt(uvGrass, 3.0, antiTileBlend, needFieldAntiTile);
-            vec3 grassArm = needArm ? texture(tTerrainArm, vec3(uvGrass, 3.0)).rgb : vec3(0.88, 0.86, 0.0);
-            vec3 grassNor = needDetailNorm ? decodeNorm(texture(tTerrainNor, vec3(uvGrass, 3.0)).rgb) : vec3(0.0, 0.0, 1.0);
+            vec2 uvGrass = wp * 0.16;
+            vec2 dGrassX = dWpX * 0.16;
+            vec2 dGrassY = dWpY * 0.16;
+            vec3 grassDiff = sampleLayerGrad(uvGrass, dGrassX, dGrassY, 3.0, antiTileBlend, needFieldAntiTile);
+            vec3 grassArm = needArm ? textureGrad(tTerrainArm, vec3(uvGrass, 3.0), dGrassX, dGrassY).rgb : vec3(0.88, 0.86, 0.0);
+            vec3 grassNor = needDetailNorm ? decodeNorm(textureGrad(tTerrainNor, vec3(uvGrass, 3.0), dGrassX, dGrassY).rgb) : vec3(0.0, 0.0, 1.0);
 
             groundAlbedo = mix(soilDiff * fieldTint, grassDiff * fieldTint, grassMix);
             groundAlbedo *= 0.82 + 0.34 * macro1;
@@ -193,10 +229,10 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
             groundNor = mix(soilNor, grassNor, grassMix);
 
             if (vergeMask > 0.001) {
-              vec3 vergeAlbedo = mix(grassDiff * vec3(0.75, 0.72, 0.45), soilDiff * 0.85, 0.42 + slopeMask * 0.45);
-              groundAlbedo = mix(groundAlbedo, vergeAlbedo, vergeMask * 0.8);
-              groundArm = mix(groundArm, soilArm, vergeMask * 0.5);
-              groundNor = mix(groundNor, soilNor, vergeMask * 0.5);
+              vec3 vergeAlbedo = mix(grassDiff * vec3(0.76, 0.73, 0.47), soilDiff * 0.88, 0.38 + slopeMask * 0.35);
+              groundAlbedo = mix(groundAlbedo, vergeAlbedo, vergeMask * 0.76);
+              groundArm = mix(groundArm, soilArm, vergeMask * 0.45);
+              groundNor = mix(groundNor, soilNor, vergeMask * 0.45);
             }
           } else {
             groundAlbedo = soilDiff * fieldTint * (0.82 + 0.34 * macro1);
@@ -205,21 +241,24 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
           }
         }
 
-        // Layer 1 (mud) strictly when dirtMask, wheel tracks, or tornado scour are active
+        // Layer 1 (mud) strictly when dirtMask, off-asphalt wheel tracks, tractor plowed furrows, or tornado scour are active
         float ruts = 0.0;
         vec3 mudDiff = vec3(0.0);
         vec3 mudArm = vec3(0.8, 0.8, 0.0);
         vec3 mudNor = vec3(0.0, 0.0, 1.0);
-        bool needMud = (dirtMask > 0.001) || (wheelTrack > 0.005) || (scour > 0.005);
+        bool needMud = (asphMask < 0.999 && ((dirtMask > 0.001) || (wheelTrack > 0.005) || (plowedFurrow > 0.005))) || (scour > 0.005);
         if (needMud) {
-          mudDiff = sampleLayerOpt(uvMud, 1.0, antiTileBlend, needRoadAntiTile);
-          if (needArm) mudArm = texture(tTerrainArm, vec3(uvMud, 1.0)).rgb;
-          if (needDetailNorm) mudNor = decodeNorm(texture(tTerrainNor, vec3(uvMud, 1.0)).rgb);
+          vec2 uvMud = wp * 0.28;
+          vec2 dMudX = dWpX * 0.28;
+          vec2 dMudY = dWpY * 0.28;
+          mudDiff = sampleLayerGrad(uvMud, dMudX, dMudY, 1.0, antiTileBlend, needRoadAntiTile);
+          if (needArm) mudArm = textureGrad(tTerrainArm, vec3(uvMud, 1.0), dMudX, dMudY).rgb;
+          if (needDetailNorm) mudNor = decodeNorm(textureGrad(tTerrainNor, vec3(uvMud, 1.0), dMudX, dMudY).rgb);
 
-          if (dirtMask > 0.001) {
+          if (dirtMask > 0.001 && asphMask < 0.999) {
             ruts = 1.0 - smoothstep(0.22, 0.78, abs(vRoad.y + 1.95));
             vec3 dirtCol = mix(soilDiff * 0.85, mudDiff * 0.72, 0.35 + ruts * 0.5 + wet * 0.35);
-            dirtCol *= 1.0 - 0.25 * ruts;
+            dirtCol *= 1.0 - 0.22 * ruts;
             vec3 dirtArm = mix(soilArm, mudArm, 0.45 + ruts * 0.45);
             vec3 dirtNor = mix(soilNor, mudNor, 0.5 + ruts * 0.4);
 
@@ -229,31 +268,34 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
           }
         }
 
-        // Layer 0 (asphalt) strictly where asphMask > 0 (eliminates 4 wasted taps + patch/oil noise on 95% of pixels!)
+        // Layer 0 (asphalt) strictly where asphMask > 0 (eliminates 4 wasted taps + wear noise + gradient sqrt/div on 95% of pixels!)
         if (asphMask > 0.001) {
-          vec3 asphDiff = sampleLayerOpt(uvAsph, 0.0, antiTileBlend * 0.65, needRoadAntiTile);
-          vec3 asphArm = needArm ? texture(tTerrainArm, vec3(uvAsph, 0.0)).rgb : vec3(0.84, 0.78, 0.0);
-          vec3 asphNor = needDetailNorm ? decodeNorm(texture(tTerrainNor, vec3(uvAsph, 0.0)).rgb) : vec3(0.0, 0.0, 1.0);
+          vec2 uvAsph = wp * 0.24;
+          vec2 dAsphX = dWpX * 0.24;
+          vec2 dAsphY = dWpY * 0.24;
+          vec3 asphDiff = sampleLayerGrad(uvAsph, dAsphX, dAsphY, 0.0, antiTileBlend * 0.65, needRoadAntiTile);
+          vec3 asphArm = needArm ? textureGrad(tTerrainArm, vec3(uvAsph, 0.0), dAsphX, dAsphY).rgb : vec3(0.84, 0.78, 0.0);
+          vec3 asphNor = needDetailNorm ? decodeNorm(textureGrad(tTerrainNor, vec3(uvAsph, 0.0), dAsphX, dAsphY).rgb) : vec3(0.0, 0.0, 1.0);
 
-          float edgeFw = max(fwidth(vRoad.x), 0.025);
-          float edgeLine = (1.0 - smoothstep(0.055, 0.055 + edgeFw, abs(vRoad.x + 0.36))) * smoothstep(0.20, 0.65, macro2 + 0.35);
-          // Signed centerline coordinate vRoad.z crosses 0.0 cleanly along roads; reject intersection sentinel jumps via directional gradient!
+          float edgeLine = (1.0 - smoothstep(0.055, 0.055 + roadEdgeFw, abs(vRoad.x + 0.36))) * smoothstep(0.20, 0.65, macro2 + 0.35);
+          // Signed centerline coordinate vRoad.z crosses 0.0 cleanly along roads; reject intersection sentinel jumps via precomputed uniform gradient!
           float centerDist = abs(vRoad.z);
-          float centerFw = max(fwidth(vRoad.z), 0.03);
-          float gradX = abs(dFdx(vRoad.z)) / max(length(dFdx(wp)), 1e-4);
-          float gradY = abs(dFdy(vRoad.z)) / max(length(dFdy(wp)), 1e-4);
-          float validCenter = 1.0 - smoothstep(1.65, 2.35, max(gradX, gradY));
+          float roadCenterGradX = abs(dRoadZX) / max(length(dWpX), 1e-4);
+          float roadCenterGradY = abs(dRoadZY) / max(length(dWpY), 1e-4);
+          float validCenter = 1.0 - smoothstep(1.65, 2.35, max(roadCenterGradX, roadCenterGradY));
           float dashPhase = fract((wp.x + wp.y) * 0.095);
           float dashMask = smoothstep(0.38, 0.41, dashPhase) * (1.0 - smoothstep(0.95, 0.98, dashPhase));
-          // Authentic crisp yellow rural highway center line (cleanly paused at intersections, zero T-bars!)
-          float centerLine = (1.0 - smoothstep(0.085, 0.085 + centerFw, centerDist)) * dashMask * validCenter * step(0.5, -vRoad.x) * step(centerDist, 2.5);
+          // Authentic crisp yellow rural highway center line (cleanly paused at ALL 4-way, T-junction & dead-end intersections, zero T-bars!)
+          float centerLine = (1.0 - smoothstep(0.085, 0.085 + roadCenterFw, centerDist)) * dashMask * validCenter * step(0.5, -vRoad.x) * step(centerDist, 2.5);
           vec3 asphCol = asphDiff * (0.48 + 0.16 * macro1);
-          // Repair patches and oil stains strictly on nearby asphalt (was running 2 noise octaves on 100% of field pixels!)
+          // Organic rotated multi-frequency asphalt weathering & subtle lane wear (zero axis-aligned dark square patches!)
           if (distCam < 120.0) {
             float asphDetFade = 1.0 - smoothstep(80.0, 120.0, distCam);
-            float patchM = smoothstep(0.70, 0.72, terrainNoise(wp * vec2(0.23, 0.31) + 5.0));
-            float oil = smoothstep(0.66, 0.85, terrainNoise(wp * 1.3)) * smoothstep(0.55, 0.8, macro2);
-            asphCol *= 1.0 - (patchM * 0.22 + oil * 0.3) * asphDetFade;
+            float wearN = terrainNoise(wpRot * 0.14 + vec2(5.1, -2.7)) * 0.6 + terrainNoise(wp * 0.43 + vec2(-3.4, 7.2)) * 0.4;
+            float patchM = smoothstep(0.46, 0.84, wearN);
+            float oil = smoothstep(0.58, 0.88, terrainNoise(wpRot * 0.95 + vec2(1.7, 4.3))) * smoothstep(0.45, 0.82, macro2);
+            float laneTrack = (1.0 - smoothstep(0.35, 1.15, abs(centerDist - 1.75))) * smoothstep(0.35, 1.2, -vRoad.x);
+            asphCol *= 1.0 - (patchM * 0.11 + oil * 0.14 + laneTrack * 0.08) * asphDetFade;
           }
           asphCol = mix(asphCol, vec3(0.72, 0.70, 0.62), edgeLine * 0.78);
           asphCol = mix(asphCol, vec3(0.88, 0.66, 0.14), centerLine * 0.88);
@@ -263,13 +305,35 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
           groundNor = mix(groundNor, asphNor, asphMask);
         }
 
-        float onRoad = max(asphMask, dirtMask);
+        // Dynamic tractor plowed furrows (trail.g > 0.02): true tractor-aligned parallel earth ridges reconstructed from trail.g!
+        if (plowedFurrow > 0.005) {
+          vec2 fUv = wp / 256.0;
+          float fEps = 0.24 / 256.0;
+          float gC = textureLod(trail, fUv, 0.0).g;
+          float gXp = textureLod(trail, fUv + vec2(fEps, 0.0), 0.0).g;
+          float gXm = textureLod(trail, fUv - vec2(fEps, 0.0), 0.0).g;
+          float gZp = textureLod(trail, fUv + vec2(0.0, fEps), 0.0).g;
+          float gZm = textureLod(trail, fUv - vec2(0.0, fEps), 0.0).g;
+          // trail.g encodes parallel tractor plow crests (1.0) vs troughs (0.67) perpendicular to exact tractor heading
+          float ridge = clamp((gC - 0.66) * 2.95, 0.0, 1.0) * 2.0 - 1.0;
+          vec2 ridgeGrad = vec2(gXp - gXm, gZp - gZm) * 2.4;
+          float clod = 0.85 + 0.28 * terrainNoise(wpRot * 3.1 + vec2(4.7, -2.9));
+          vec3 tilledCol = mix(soilDiff * vec3(0.52, 0.40, 0.28), mudDiff * vec3(0.48, 0.36, 0.25), 0.48 + wet * 0.34);
+          tilledCol *= (0.80 + 0.22 * ridge) * clod;
+          vec3 tilledArm = vec3(clamp(0.68 + 0.16 * ridge, 0.46, 0.92), clamp(0.88 - wet * 0.26, 0.42, 0.95), 0.0);
+          vec3 tilledNor = normalize(mix(mudNor, normalize(vec3(-ridgeGrad.x, -ridgeGrad.y, 0.78)), 0.78));
+          groundAlbedo = mix(groundAlbedo, tilledCol, plowedFurrow * 0.92);
+          groundArm = mix(groundArm, tilledArm, plowedFurrow * 0.82);
+          groundNor = mix(groundNor, tilledNor, plowedFurrow * 0.86);
+        }
 
         if (wheelTrack > 0.005) {
-          float mudTrackAmt = wheelTrack * (1.0 - asphMask * 0.85) * (0.45 + 0.45 * wet);
-          groundAlbedo = mix(groundAlbedo, mudDiff * 0.48, mudTrackAmt * 0.78);
-          groundArm = mix(groundArm, vec3(0.55, 0.46, 0.0), mudTrackAmt * 0.6);
-          groundNor = mix(groundNor, mudNor * 1.2, mudTrackAmt * 0.6);
+          // Fade mud tracks smoothly away from the immediate asphalt edge so approaching shoulders never produces dark mud squares
+          float asphShoulderFade = smoothstep(0.18, 0.90, vRoad.x);
+          float mudTrackAmt = wheelTrack * asphShoulderFade * (1.0 - asphMask) * (0.42 + 0.40 * wet);
+          groundAlbedo = mix(groundAlbedo, mudDiff * 0.60, mudTrackAmt * 0.58);
+          groundArm = mix(groundArm, vec3(0.62, 0.52, 0.0), mudTrackAmt * 0.5);
+          groundNor = mix(groundNor, vec3(mudNor.xy * 1.15, mudNor.z), mudTrackAmt * 0.5);
         }
 
         if (scour > 0.005) {
@@ -291,29 +355,30 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
         }
 
         if (nearFade > 0.001) {
-          // Subtle natural pebbles strictly on dirt tracks and road verges (no painted blocky blotches!)
+          // Subtle rotated gravel grain strictly on dirt tracks and road verges (zero axis-aligned dark blotches!)
           float stony = max(dirtMask, 1.0 - smoothstep(0.4, 3.0, min(vRoad.x, vRoad.y))) * (1.0 - asphMask);
           if (stony > 0.005) {
-            float peb = smoothstep(0.68, 0.84, terrainNoise(wp * 9.0));
-            float pebLit = terrainNoise(wp * 9.0 + 0.22) - terrainNoise(wp * 9.0 - 0.22);
-            groundAlbedo *= 1.0 + peb * stony * nearFade * (0.14 - pebLit * 0.85);
+            float g1 = terrainNoise(wpRot * 6.5 + vec2(1.7, -3.1));
+            float g2 = terrainNoise(wp * 11.3 + vec2(-4.2, 2.5));
+            float gravel = smoothstep(0.42, 0.84, g1 * 0.6 + g2 * 0.4);
+            groundAlbedo *= 1.0 + (gravel - 0.35) * stony * nearFade * 0.14;
           }
 
           // Sun-baked cracks strictly in dry off-road soil
-          float dryPatch = smoothstep(0.55, 0.75, macro2) * offRoad * (1.0 - smoothstep(0.05, 0.4, wet));
+          float dryPatch = smoothstep(0.55, 0.78, macro2) * offRoad * (1.0 - smoothstep(0.05, 0.4, wet));
           if (dryPatch > 0.005) {
-            float crack = 1.0 - smoothstep(0.015, 0.06, abs(terrainNoise(wp * 1.7) - 0.5));
-            groundAlbedo *= 1.0 - crack * dryPatch * nearFade * 0.45;
+            float crack = 1.0 - smoothstep(0.02, 0.09, abs(terrainNoise(wpRot * 1.7) - 0.5));
+            groundAlbedo *= 1.0 - crack * dryPatch * nearFade * 0.26;
           }
         }
 
-        // Tyre tread pressed into soft ground (guarded: skips 2 transcendental sin() on 99.5% of pixels!)
+        // Subtle organic tyre compression on soft off-road soil & wet asphalt darkening (zero checkerboard tread squares!)
         if (wheelTrack > 0.005) {
           if (nearFade > 0.001 && offRoad > 0.005) {
-            float tread = smoothstep(-0.35, 0.35, sin((wp.x + wp.y) * 17.0) * sin((wp.x - wp.y) * 17.0));
-            groundAlbedo *= 1.0 - wheelTrack * offRoad * nearFade * tread * 0.45;
+            float soilPress = smoothstep(0.35, 0.78, terrainNoise(wpRot * 5.2 + vec2(trackOrganic * 1.5, -trackOrganic)));
+            groundAlbedo *= 1.0 - wheelTrack * offRoad * smoothstep(0.25, 1.0, vRoad.x) * nearFade * soilPress * 0.14;
           }
-          groundAlbedo *= 1.0 - wheelTrack * asphMask * wet * 0.3;
+          groundAlbedo *= 1.0 - wheelTrack * asphMask * wet * 0.22;
         }
 
         float soakDark = 1.0 - wet * (0.28 + 0.22 * (1.0 - asphMask) + 0.16 * asphMask);
@@ -353,13 +418,16 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
 
         vec3 geomN = normalize(vWorldNorm);
         vec3 tWorldNormal = geomN;
-        if (detailFade > 0.001 || puddleMask > 0.001) {
-          vec3 nPerturb = mix(groundNor * (0.65 * detailFade), puddleNormal, puddleMask);
+        float furrowNormFade = plowedFurrow * 0.85 * (1.0 - smoothstep(65.0, 102.0, distCam));
+        float normStrength = max(0.65 * detailFade, furrowNormFade);
+        if (normStrength > 0.001 || puddleMask > 0.001) {
+          vec3 scaledGroundNor = vec3(groundNor.xy * normStrength, max(0.2, groundNor.z));
+          vec3 nPerturb = mix(scaledGroundNor, puddleNormal, puddleMask);
           vec3 tangent = normalize(vec3(1.0, 0.0, 0.0) - geomN * geomN.x);
-          vec3 bitangent = normalize(cross(geomN, tangent));
+          vec3 bitangent = cross(geomN, tangent);
           tWorldNormal = normalize(tangent * nPerturb.x + bitangent * (-nPerturb.y) + geomN * max(0.2, nPerturb.z));
           if (puddleMask > 0.001) {
-            tWorldNormal = normalize(mix(tWorldNormal, normalize(vec3(puddleNormal.x * 0.5, 1.0, -puddleNormal.y * 0.5)), puddleMask * 0.88));
+            tWorldNormal = normalize(mix(tWorldNormal, normalize(vec3(puddleNormal.x * 0.5, 1.0, puddleNormal.y * 0.5)), puddleMask * 0.88));
           }
         }
 
@@ -391,25 +459,27 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
         '#include <fog_fragment>',
         /* glsl */ `
         // Fresnel sky reflection on nearby puddles and wet asphalt (clean smooth fade out by 120m)
-        float wetRefl = max(puddleMask, wet * asphMask * 0.35 * (1.0 - smoothstep(80.0, 120.0, distCam)));
-        if (wetRefl > 0.01) {
-          vec3 V = normalize(cameraPosition - vWorldPos);
-          vec3 R = reflect(-V, tWorldNormal);
-          R.y = abs(R.y);
-          float f1 = 1.0 - clamp(dot(V, tWorldNormal), 0.0, 1.0);
-          float f2 = f1 * f1;
-          float fres = 0.03 + 0.97 * f2 * f2 * f1;
-          vec3 refl = mix(sky, zenith, pow(R.y, 0.42));
-          if (cover > 0.01) {
-            float cl = terrainNoise(R.xz / (R.y + 0.15) * 2.2 + time * 0.03);
-            refl = mix(refl, fogColor * 0.55, smoothstep(0.35, 0.75, cl) * cover);
+        if (wet > 0.03) {
+          float wetRefl = max(puddleMask, wet * asphMask * 0.35 * (1.0 - smoothstep(80.0, 120.0, distCam)));
+          if (wetRefl > 0.01) {
+            vec3 V = normalize(cameraPosition - vWorldPos);
+            vec3 R = reflect(-V, tWorldNormal);
+            R.y = max(abs(R.y), 1e-4);
+            float f1 = 1.0 - clamp(dot(V, tWorldNormal), 0.0, 1.0);
+            float f2 = f1 * f1;
+            float fres = 0.03 + 0.97 * f2 * f2 * f1;
+            vec3 refl = mix(sky, zenith, pow(R.y, 0.42));
+            if (cover > 0.01) {
+              float cl = terrainNoise(R.xz / (R.y + 0.15) * 2.2 + time * 0.03);
+              refl = mix(refl, fogColor * 0.55, smoothstep(0.35, 0.75, cl) * cover);
+            }
+            float sunAlign = max(dot(R, sunDir), 0.0);
+            if (sunAlign > 0.95 && cover < 0.99) {
+              refl += sunColor * pow(sunAlign, 600.0) * 4.0 * (1.0 - cover);
+            }
+            refl += vec3(0.6, 0.7, 1.0) * flash;
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, clamp(fres * wetRefl, 0.0, 0.85));
           }
-          float sunAlign = max(dot(R, sunDir), 0.0);
-          if (sunAlign > 0.95 && cover < 0.99) {
-            refl += sunColor * pow(sunAlign, 600.0) * 4.0 * (1.0 - cover);
-          }
-          refl += vec3(0.6, 0.7, 1.0) * flash;
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, refl, clamp(fres * wetRefl, 0.0, 0.85));
         }
 
         float heightAtten = exp(-max(vWorldPos.y + 4.0, 0.0) * 0.015);
@@ -421,6 +491,6 @@ export function createTerrainMaterial(env: Record<string, THREE.IUniform>): THRE
       );
   };
 
-  mat.customProgramCacheKey = () => 'steppa-pbr-terrain-array-v6';
+  mat.customProgramCacheKey = () => 'steppa-pbr-terrain-array-v9';
   return mat;
 }

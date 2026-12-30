@@ -21,7 +21,7 @@ const CELL_SIZE = 128;
 
 /**
  * Instanced, High-Detail & Tangible Rural Steppe Environment System:
- * Integrates ALL sculpted procedural models from modelli/ plus Poly Haven CC0 glTF props,
+ * Integrates ALL sculpted procedural models from prototypes/models/ plus Poly Haven CC0 glTF props,
  * and exports exact world-space Rapier3D SolidColliderSpecs for EVERY solid object in the world
  * (only wheat & sunflowers remain non-solid and trampled!):
  * - American Farmstead (MODELLO_FATTORIA.html): Red Gambrel Barn, Lean-To Shed, Galvanized Grain Silo,
@@ -70,14 +70,20 @@ export class EnvironmentProps {
   private readonly meadowFoliageFar: THREE.InstancedMesh;
   private readonly meadowTrunkR: number;
 
-  // Lombardy Poplar Trees (modelli/pioppo_cipressino_3d.glb — LOD bark + curved 4-tri/2-tri leaf cards + 60-tri shadow proxy!)
+  // Lombardy Poplar Trees (assets/models/nature/lombardy_poplar.glb — LOD bark + curved 4-tri/2-tri leaf cards + 60-tri shadow proxy!)
   private poplarBarkNear: THREE.InstancedMesh | null = null;
   private poplarBarkFar: THREE.InstancedMesh | null = null;
   private poplarLeafNear: THREE.InstancedMesh | null = null;
   private poplarLeafFar: THREE.InstancedMesh | null = null;
   private readonly poplarShadowProxy: THREE.InstancedMesh;
-  // Rural Grain Elevator Landmark (modelli/grain_elevator_3d.glb — material-batched with shadow-range split & close-detail LOD!)
+  // Rural Grain Elevator Landmark (assets/models/structures/grain_elevator.glb — material-batched with shadow-range split & close-detail LOD!)
   private readonly elevatorEntries: {
+    nearMesh: THREE.InstancedMesh | null;
+    farMesh: THREE.InstancedMesh;
+    maxDist2: number;
+  }[] = [];
+  // Rural Roadside Gas Station Landmark (assets/models/structures/gas_station.glb — material-batched with shadow-range split & interior/detail LOD!)
+  private readonly gasStationEntries: {
     nearMesh: THREE.InstancedMesh | null;
     farMesh: THREE.InstancedMesh;
     maxDist2: number;
@@ -135,9 +141,70 @@ export class EnvironmentProps {
   private crateTransforms: { wx: number; wy: number; wz: number; yaw: number; scale: number }[] = [];
   private poplarTransforms: { wx: number; wy: number; wz: number; yaw: number; sx: number; sy: number; sz: number; r: number; g: number; b: number }[] = [];
   private elevatorTransforms: { wx: number; wy: number; wz: number; yaw: number; scale: number }[] = [];
+  private gasStationTransforms: { wx: number; wy: number; wz: number; yaw: number; scale: number }[] = [];
   private readonly footprints: { wx: number; wz: number; r: number }[] = [];
   private readonly structureCenters: { wx: number; wz: number }[] = [];
   private readonly buildingBounds: { wx: number; wz: number; cosY: number; sinY: number; hx: number; hz: number }[] = [];
+  private readonly signInstances: {
+    key: string;
+    kind: 'diamond' | 'rect';
+    idx: number;
+    wx: number;
+    wy: number;
+    wz: number;
+    faceYaw: number;
+    knocked: boolean;
+    settled: boolean;
+    fallDirX: number;
+    fallDirZ: number;
+    pitch: number;
+    pitchVel: number;
+    restPitch: number;
+    slideX: number;
+    slideZ: number;
+    slideVx: number;
+    slideVz: number;
+    saved: {
+      fallDirX: number;
+      fallDirZ: number;
+      pitch: number;
+      pitchVel: number;
+      restPitch: number;
+      slideX: number;
+      slideZ: number;
+      slideVx: number;
+      slideVz: number;
+      settled: boolean;
+    } | null;
+  }[] = [];
+  private static readonly MAX_KNOCKED_SIGNS = 512;
+  private readonly knockedSigns = new Map<
+    string,
+    {
+      fallDirX: number;
+      fallDirZ: number;
+      pitch: number;
+      pitchVel: number;
+      restPitch: number;
+      slideX: number;
+      slideZ: number;
+      slideVx: number;
+      slideVz: number;
+      settled: boolean;
+    }
+  >();
+  private activeFallingSigns = 0;
+  private signScanX = Infinity;
+  private signScanZ = Infinity;
+  private signSafeRadius = 0;
+  private rotorsDirty = true;
+  private readonly tmpSignQuat = new THREE.Quaternion();
+  private readonly tmpFallQuat = new THREE.Quaternion();
+  private readonly tmpYawQuat = new THREE.Quaternion();
+  private readonly tmpAxis = new THREE.Vector3();
+  private readonly tmpUpAxis = new THREE.Vector3(0, 1, 0);
+  private readonly tmpPos3 = new THREE.Vector3();
+  private readonly tmpScale1 = new THREE.Vector3(1, 1, 1);
 
   private lastCellX = Infinity;
   private lastCellZ = Infinity;
@@ -159,6 +226,8 @@ export class EnvironmentProps {
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly tmpCol = new THREE.Color();
   private readonly tmpSample = { height: 0, asphalt: 40, dirt: 40 };
+  private readonly tmpSample2 = { height: 0, asphalt: 40, dirt: 40 };
+  private readonly tmpPose = { wx: 0, wz: 0, yaw: 0 };
 
   constructor(scene: THREE.Scene, seed: number, roads: ReturnType<typeof createRoads>, weather: Weather, wind: WindSystem) {
     this.seed = seed;
@@ -276,11 +345,11 @@ export class EnvironmentProps {
     this.farmRotors = makeInst(farm.rotorGeo, farm.rotorMat, 40, true, true);
     this.farmRotors.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
-    // 1B. Rare Roadside Steppe Emporium & Wooden Water Tower (MODELLO_EMPORIO_E_TORRE_ACQUA.html)
+    // 1B. Roadside Steppe Emporium & Wooden Water Tower (MODELLO_EMPORIO_E_TORRE_ACQUA.html)
     const outpost = buildOutpostAssets(wrapFog);
     this.outpostColliderTemplates = outpost.colliders;
     for (const part of outpost.parts) {
-      this.outpostParts.push(makeInst(part.geo, part.mat, 16, part.castShadow, true));
+      this.outpostParts.push(makeInst(part.geo, part.mat, 20, part.castShadow, true));
       this.outpostPartShadowFlags.push(part.castShadow);
     }
 
@@ -462,7 +531,7 @@ export class EnvironmentProps {
     this.powerLines.frustumCulled = false;
     this.group.add(this.powerLines);
 
-    // Async load Poly Haven CC0 glTF 3D props (Barrel_01 & wooden_crate_01)
+    // Async load Poly Haven CC0 glTF 3D props (barrel & wooden_crate)
     void this.loadExternalCC0Props();
   }
 
@@ -481,12 +550,13 @@ export class EnvironmentProps {
           for (const k of Object.keys(g.attributes)) {
             if (!keep.has(k)) g.deleteAttribute(k);
           }
-          if (g.index) {
-            geos.push(g.toNonIndexed());
-            g.dispose();
-          } else {
-            geos.push(g);
+          const clean = g.index ? g.toNonIndexed() : g;
+          if (clean !== g) g.dispose();
+          if (!clean.getAttribute('normal')) clean.computeVertexNormals();
+          if (!clean.getAttribute('uv')) {
+            clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(clean.getAttribute('position').count * 2), 2));
           }
+          geos.push(clean);
           if (!material) {
             const raw = Array.isArray(m.material) ? m.material[0]! : m.material;
             material = raw.clone();
@@ -501,15 +571,17 @@ export class EnvironmentProps {
       return { geometry: merged, material };
     };
 
-    const [barrelGltf, crateGltf, poplarGltf, elevatorGltf] = await Promise.all([
-      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/barrel/Barrel_01_1k.gltf`),
-      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/crate/wooden_crate_01_1k.gltf`),
-      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/pioppo_cipressino_3d.glb`),
-      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/grain_elevator_3d.glb`),
+    const [barrelGltf, crateGltf, poplarGltf, elevatorGltf, gasStationGltf] = await Promise.all([
+      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/props/barrel/barrel.gltf`),
+      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/props/wooden_crate/wooden_crate.gltf`),
+      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/nature/lombardy_poplar.glb`),
+      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/structures/grain_elevator.glb`),
+      loadGLTFModel(`${import.meta.env.BASE_URL}assets/models/structures/gas_station.glb`),
     ]);
 
     const regMatTex = (m: THREE.MeshStandardMaterial) => {
       if (m.map) registerManagedTexture(m.map, 'diff');
+      if (m.emissiveMap && m.emissiveMap !== m.map) registerManagedTexture(m.emissiveMap, 'diff');
       if (m.normalMap) registerManagedTexture(m.normalMap, 'detail');
       if (m.roughnessMap) registerManagedTexture(m.roughnessMap, 'detail');
       if (m.metalnessMap && m.metalnessMap !== m.roughnessMap) registerManagedTexture(m.metalnessMap, 'detail');
@@ -583,6 +655,10 @@ export class EnvironmentProps {
         }
         const clean = g.index ? g.toNonIndexed() : g;
         if (clean !== g) g.dispose();
+        if (!clean.getAttribute('normal')) clean.computeVertexNormals();
+        if (!clean.getAttribute('uv')) {
+          clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(clean.getAttribute('position').count * 2), 2));
+        }
 
         if (isLeaves) {
           // Blend flat leaf-card normals softly outward from the columnar crown axis
@@ -640,9 +716,22 @@ export class EnvironmentProps {
         }
       });
 
+      const normalizeColors = (geos: THREE.BufferGeometry[]) => {
+        if (!geos.some((g) => !!g.getAttribute('color'))) return;
+        for (let i = 0; i < geos.length; i++) {
+          const g = geos[i]!;
+          if (!g.getAttribute('color')) {
+            const white = new Float32Array(g.getAttribute('position').count * 3);
+            white.fill(1);
+            g.setAttribute('color', new THREE.BufferAttribute(white, 3));
+          }
+        }
+      };
+
       const MAX_POPLARS = 96;
       const MAX_POPLARS_NEAR = 48;
       if (barkGeos.length && barkMat) {
+        normalizeColors(barkGeos);
         const mergedBark = mergeGeometries(barkGeos, false);
         barkGeos.forEach((g) => g.dispose());
         if (mergedBark) {
@@ -653,6 +742,7 @@ export class EnvironmentProps {
         }
       }
       if (leafGeos.length && leafMat) {
+        normalizeColors(leafGeos);
         const mergedLeaf = mergeGeometries(leafGeos, false);
         leafGeos.forEach((g) => g.dispose());
         if (mergedLeaf) {
@@ -670,6 +760,46 @@ export class EnvironmentProps {
       }
       this.bucketsDirty = true;
     }
+
+    // Downgrade MeshPhysicalMaterial -> lean MeshStandardMaterial so KHR_materials_transmission / clearcoat / volume
+    // NEVER triggers Three.js double-scene renderTransmissionPass or extra physical shader programs!
+    const toLeanStandardMat = (raw: THREE.Material, glassOpacityFloor: number): THREE.MeshStandardMaterial => {
+      const src = raw as THREE.MeshStandardMaterial;
+      const phys = raw as unknown as THREE.MeshPhysicalMaterial;
+      const hadTrans = !!(phys.isMeshPhysicalMaterial && phys.transmission > 0);
+      const std = phys.isMeshPhysicalMaterial
+        ? new THREE.MeshStandardMaterial({
+            name: src.name,
+            color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
+            map: src.map ?? null,
+            normalMap: src.normalMap ?? null,
+            normalScale: src.normalScale ? src.normalScale.clone() : new THREE.Vector2(1, 1),
+            roughnessMap: src.roughnessMap ?? null,
+            metalnessMap: src.metalnessMap ?? null,
+            aoMap: src.aoMap ?? null,
+            aoMapIntensity: src.aoMapIntensity ?? 1,
+            emissive: src.emissive ? src.emissive.clone() : new THREE.Color(0x000000),
+            emissiveMap: src.emissiveMap ?? null,
+            emissiveIntensity: src.emissiveIntensity ?? 1,
+            roughness: src.roughness ?? 0.65,
+            metalness: src.metalness ?? 0.0,
+            transparent: hadTrans || src.transparent,
+            opacity: hadTrans ? Math.max(glassOpacityFloor, src.opacity || glassOpacityFloor) : src.opacity,
+            alphaTest: src.alphaTest ?? 0,
+            depthWrite: hadTrans ? false : src.depthWrite,
+            side: src.side,
+            vertexColors: src.vertexColors,
+          })
+        : (raw.clone() as THREE.MeshStandardMaterial);
+      if (std.isMeshStandardMaterial) {
+        std.envMapIntensity = std.transparent ? 0.92 : 0.72;
+        if (std.map) std.map.colorSpace = THREE.SRGBColorSpace;
+        if (std.emissiveMap) std.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+        regMatTex(std);
+        this.wrapFogMat(std);
+      }
+      return std;
+    };
 
     if (elevatorGltf) {
       // Collapse 270 meshes by material -> material-batched InstancedMeshes with selective shadow casting & detail LOD!
@@ -704,26 +834,17 @@ export class EnvironmentProps {
         }
         const clean = g.index ? g.toNonIndexed() : g;
         if (clean !== g) g.dispose();
+        if (!clean.getAttribute('normal')) clean.computeVertexNormals();
+        if (!clean.getAttribute('uv')) {
+          clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(clean.getAttribute('position').count * 2), 2));
+        }
         if (!clean.getAttribute('uv')) {
           clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(clean.getAttribute('position').count * 2), 2));
         }
 
         let entry = groups.get(raw);
         if (!entry) {
-          const cloned = raw.clone() as THREE.MeshStandardMaterial;
-          const phys = cloned as unknown as THREE.MeshPhysicalMaterial;
-          if (phys.isMeshPhysicalMaterial && phys.transmission > 0) {
-            phys.transmission = 0;
-            phys.transparent = true;
-            phys.opacity = Math.max(0.62, phys.opacity || 0.72);
-            phys.depthWrite = false;
-          }
-          if (cloned.isMeshStandardMaterial) {
-            cloned.envMapIntensity = cloned.transparent ? 0.9 : 0.72;
-            if (cloned.map) cloned.map.colorSpace = THREE.SRGBColorSpace;
-            regMatTex(cloned);
-            this.wrapFogMat(cloned);
-          }
+          const cloned = toLeanStandardMat(raw, 0.62);
           entry = { name: raw.name || '', mat: cloned, geos: [] };
           groups.set(raw, entry);
         }
@@ -745,6 +866,185 @@ export class EnvironmentProps {
           ? 240 * 240
           : Infinity;
         this.elevatorEntries.push({ nearMesh, farMesh, maxDist2 });
+      }
+      this.bucketsDirty = true;
+    }
+
+    if (gasStationGltf) {
+      // Collapse 222 meshes by (material, tier) -> lean material-batched InstancedMeshes:
+      // - Embedded KHR_lights_punctual (4 PointLights) are ignored (scene is never attached; only meshes are extracted!)
+      // - Downgrade MeshPhysicalMaterial (transmission/clearcoat/volume) -> lean MeshStandardMaterial (zero renderTransmissionPass!)
+      // - Merge all 5 untextured unnamed interior shelf-item materials (27,440 tris) into 1 vertex-colored batch (-4 draw calls!)
+      // - Selective castShadow ONLY on primary exterior structural materials (building walls, roof, canopy fascia, columns, totem)
+      // - Distance-cull Minimarket/Service Bay interiors at 78m (~38k tris & 10 draw calls saved from 78m..130m!) and exterior trim at 135m
+      const STRUCTURAL_SHADOW_MATS = new Set([
+        'Station_Stucco_Wall',
+        'Station_Brick_Wainscot',
+        'Flat_Roof_Membrane',
+        'Vintage_Station_Green',
+        'Station_Cream_Trim',
+      ]);
+      const INTERIOR_ONLY_MATS = new Set([
+        'Warm_Oak_Counter',
+        'Interior_Plaster_Wall',
+        'Minimarket_Checker_Tile',
+        'Garage_OilStained_Concrete',
+      ]);
+      const CLOSE_EXTERIOR_MATS = new Set([
+        'Hydraulic_Lift_Blue',
+        'Fuel_Hose_Rubber',
+        'Brushed_Chrome_Steel',
+        'Fuel_Pump_Display_Mat',
+        'Safety_Yellow_Steel',
+      ]);
+      const MID_DETAIL_MATS = new Set([
+        'Dark_Structural_Steel',
+        'Storefront_Clear_Glass',
+      ]);
+
+      const isInsideInterior = (obj: THREE.Object3D): boolean => {
+        let p: THREE.Object3D | null = obj.parent;
+        while (p) {
+          if (p.name === 'Minimarket_Interior' || p.name === 'Service_Bay_Interior') return true;
+          p = p.parent;
+        }
+        return false;
+      };
+
+      const clonedMats = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+      let mergedShelfMat: THREE.MeshStandardMaterial | null = null;
+      const groups = new Map<
+        string,
+        { name: string; tier: 'interior' | 'close' | 'mid' | 'far'; mat: THREE.MeshStandardMaterial; geos: THREE.BufferGeometry[]; hasColor: boolean }
+      >();
+      let nextRawMatId = 0;
+      const rawMatIds = new Map<THREE.Material, number>();
+      const keep = new Set(['position', 'normal', 'uv', 'color']);
+
+      gasStationGltf.scene.updateMatrixWorld(true);
+      gasStationGltf.scene.traverse((o) => {
+        if (!(o as THREE.Mesh).isMesh) return;
+        const m = o as THREE.Mesh;
+        const raw = Array.isArray(m.material) ? m.material[0]! : m.material;
+        const g = m.geometry.clone();
+        g.applyMatrix4(m.matrixWorld);
+        for (const k of Object.keys(g.attributes)) {
+          if (!keep.has(k)) g.deleteAttribute(k);
+        }
+        const clean = g.index ? g.toNonIndexed() : g;
+        if (clean !== g) g.dispose();
+        if (!clean.getAttribute('normal')) clean.computeVertexNormals();
+        if (!clean.getAttribute('uv')) {
+          clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(clean.getAttribute('position').count * 2), 2));
+        }
+        if (!clean.getAttribute('uv')) {
+          clean.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(clean.getAttribute('position').count * 2), 2));
+        }
+
+        const rawStd = raw as THREE.MeshStandardMaterial;
+        const matName = raw.name || '';
+        const isUnnamedSolid =
+          matName === '' &&
+          !rawStd.map &&
+          !rawStd.normalMap &&
+          !rawStd.roughnessMap &&
+          !rawStd.emissiveMap &&
+          !rawStd.transparent;
+
+        if (isUnnamedSolid) {
+          // Bake flat baseColorFactor into vertex colors so all 5 minimarket shelf-item materials share 1 draw call
+          const cnt = clean.getAttribute('position').count;
+          const vCol = new Float32Array(cnt * 3);
+          const cr = rawStd.color ? rawStd.color.r : 1;
+          const cg = rawStd.color ? rawStd.color.g : 1;
+          const cb = rawStd.color ? rawStd.color.b : 1;
+          for (let vi = 0; vi < cnt; vi++) {
+            vCol[vi * 3] = cr;
+            vCol[vi * 3 + 1] = cg;
+            vCol[vi * 3 + 2] = cb;
+          }
+          clean.setAttribute('color', new THREE.BufferAttribute(vCol, 3));
+          if (!mergedShelfMat) {
+            mergedShelfMat = this.wrapFogMat(
+              new THREE.MeshStandardMaterial({
+                name: 'GasStation_ShelfItems_Batched',
+                color: 0xffffff,
+                roughness: rawStd.roughness ?? 0.25,
+                metalness: rawStd.metalness ?? 0.1,
+                vertexColors: true,
+                envMapIntensity: 0.72,
+              }),
+            );
+          }
+          let entry = groups.get('shelf_batched');
+          if (!entry) {
+            entry = { name: 'GasStation_ShelfItems_Batched', tier: 'interior', mat: mergedShelfMat, geos: [], hasColor: true };
+            groups.set('shelf_batched', entry);
+          }
+          entry.geos.push(clean);
+          return;
+        }
+
+        let cloned = clonedMats.get(raw);
+        if (!cloned) {
+          cloned = toLeanStandardMat(raw, 0.42);
+          clonedMats.set(raw, cloned);
+        }
+
+        let matId = rawMatIds.get(raw);
+        if (matId === undefined) {
+          matId = nextRawMatId++;
+          rawMatIds.set(raw, matId);
+        }
+        const tier: 'interior' | 'close' | 'mid' | 'far' =
+          isInsideInterior(m) || INTERIOR_ONLY_MATS.has(matName)
+            ? 'interior'
+            : CLOSE_EXTERIOR_MATS.has(matName)
+            ? 'close'
+            : MID_DETAIL_MATS.has(matName)
+            ? 'mid'
+            : 'far';
+        const key = `${matId}_${tier}`;
+
+        let entry = groups.get(key);
+        if (!entry) {
+          entry = { name: matName, tier, mat: cloned, geos: [], hasColor: false };
+          groups.set(key, entry);
+        }
+        if (clean.getAttribute('color')) entry.hasColor = true;
+        entry.geos.push(clean);
+      });
+
+      const MAX_GAS_STATIONS = 8;
+      for (const { name, tier, mat, geos, hasColor } of groups.values()) {
+        if (!geos.length) continue;
+        // Preserve COLOR_0 safely when present on any mesh in the batch
+        if (hasColor) {
+          for (let i = 0; i < geos.length; i++) {
+            const g = geos[i]!;
+            if (!g.getAttribute('color')) {
+              const cnt = g.getAttribute('position').count;
+              const white = new Float32Array(cnt * 3);
+              white.fill(1);
+              g.setAttribute('color', new THREE.BufferAttribute(white, 3));
+            }
+          }
+        }
+        const merged = mergeGeometries(geos, false);
+        geos.forEach((g) => g.dispose());
+        if (!merged) continue;
+        const isShadowStruct = tier === 'far' && !mat.transparent && STRUCTURAL_SHADOW_MATS.has(name);
+        const nearMesh = isShadowStruct ? makeExtInst(merged, mat, 4, true, true) : null;
+        const farMesh = makeExtInst(merged, mat, MAX_GAS_STATIONS, false, true);
+        const maxDist2 =
+          tier === 'interior'
+            ? 78 * 78
+            : tier === 'close'
+            ? 135 * 135
+            : tier === 'mid'
+            ? 245 * 245
+            : Infinity;
+        this.gasStationEntries.push({ nearMesh, farMesh, maxDist2 });
       }
       this.bucketsDirty = true;
     }
@@ -944,17 +1244,24 @@ export class EnvironmentProps {
     const shOn = this.shadowsEnabled;
     const leafShadows = shOn && this.qualityLevel >= 1;
 
-    // Generous shadow-range margin (+34m covers 14m hysteresis + low sun angle reach outside the orthographic frustum!)
-    const shadowR = Math.min(84, this.shadowDistance) + 34;
-    const shadowR2 = shadowR * shadowR;
-    const structShadowR = shadowR + 24;
-    const structShadowR2 = structShadowR * structShadowR;
+    // Tight, frustration-free shadow-range buckets:
+    // - Tall trees & poles: +22m margin covers 14m bucket hysteresis + 8m low-sun shadow reach (~23% fewer shadow instances vs +34m!)
+    // - Low props (1.36m fences, 0.5-1.5m hay bales): +16m margin (~35-40% fewer fence/bale shadow instances!)
+    // - Small high-poly CC0 props (2.7k-tri barrels, 6.6k-tri crates): capped shadow radius + 155m visual cull!
+    const shadowR = Math.min(84, this.shadowDistance) + 22;
+    const shadowR2 = shOn ? shadowR * shadowR : -1;
+    const lowPropShadowR = Math.min(72, this.shadowDistance) + 16;
+    const lowPropShadowR2 = shOn ? lowPropShadowR * lowPropShadowR : -1;
+    const smallPropShadowR = Math.min(54, this.shadowDistance) + 12;
+    const smallPropShadowR2 = shOn ? smallPropShadowR * smallPropShadowR : -1;
+    const structShadowR = shadowR + 20;
+    const structShadowR2 = shOn ? structShadowR * structShadowR : -1;
     const poplarBarkNearR2 = 115 * 115;
     const poplarLeafNearR2 = 145 * 145;
     const fenceBoltR2 = 78 * 78;
     const hayTwineR2 = 82 * 82;
     const hayTuftR2 = 72 * 72;
-    const smallPropMaxR2 = 175 * 175;
+    const smallPropMaxR2 = 155 * 155;
 
     const commit = (m: THREE.InstancedMesh, count: number, allowVisible = true) => {
       m.count = count;
@@ -1110,6 +1417,32 @@ export class EnvironmentProps {
       }
     }
 
+    // 5B. Gas Stations (5 primary exterior structural materials split Near/Far for shadows + interior/detail culling at 130m!)
+    if (this.gasStationEntries.length > 0) {
+      const gCount = this.gasStationTransforms.length;
+      for (let gi = 0; gi < this.gasStationEntries.length; gi++) {
+        const entry = this.gasStationEntries[gi]!;
+        let nNear = 0, nFar = 0;
+        const maxNear = entry.nearMesh ? entry.nearMesh.instanceMatrix.count : 0;
+        const maxFar = entry.farMesh.instanceMatrix.count;
+        if (entry.nearMesh) entry.nearMesh.castShadow = shOn;
+        for (let i = 0; i < gCount; i++) {
+          const t = this.gasStationTransforms[i]!;
+          const dx = t.wx - worldX, dz = t.wz - worldZ;
+          const d2 = dx * dx + dz * dz;
+          if (d2 > entry.maxDist2) continue;
+          const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.scale);
+          if (entry.nearMesh && d2 <= structShadowR2 && nNear < maxNear) {
+            entry.nearMesh.setMatrixAt(nNear++, m);
+          } else if (nFar < maxFar) {
+            entry.farMesh.setMatrixAt(nFar++, m);
+          }
+        }
+        if (entry.nearMesh) commit(entry.nearMesh, nNear);
+        commit(entry.farMesh, nFar);
+      }
+    }
+
     // 6. Ranch Fences (Near shadow-casting wood + Far non-shadow wood + close-range carriage bolts!)
     this.fenceWoodNear.castShadow = shOn;
     let nFN = 0, nFF = 0, nFS = 0;
@@ -1121,7 +1454,7 @@ export class EnvironmentProps {
       const dx = t.wx - worldX, dz = t.wz - worldZ;
       const d2 = dx * dx + dz * dz;
       const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw);
-      if (d2 <= shadowR2 && nFN < maxFN) {
+      if (d2 <= lowPropShadowR2 && nFN < maxFN) {
         this.fenceWoodNear.setMatrixAt(nFN++, m);
       } else if (nFF < maxFF) {
         this.fenceWoodFar.setMatrixAt(nFF++, m);
@@ -1146,7 +1479,7 @@ export class EnvironmentProps {
       const dx = t.wx - worldX, dz = t.wz - worldZ;
       const d2 = dx * dx + dz * dz;
       const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.sc);
-      if (d2 <= shadowR2 && nRHN < maxRHN) {
+      if (d2 <= lowPropShadowR2 && nRHN < maxRHN) {
         this.roundHayCoreNear.setMatrixAt(nRHN++, m);
       } else if (nRHF < maxRHF) {
         this.roundHayCoreFar.setMatrixAt(nRHF++, m);
@@ -1174,7 +1507,7 @@ export class EnvironmentProps {
       const dx = t.wx - worldX, dz = t.wz - worldZ;
       const d2 = dx * dx + dz * dz;
       const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.sc);
-      if (d2 <= shadowR2 && nQHN < maxQHN) {
+      if (d2 <= lowPropShadowR2 && nQHN < maxQHN) {
         this.rectHayCoreNear.setMatrixAt(nQHN++, m);
       } else if (nQHF < maxQHF) {
         this.rectHayCoreFar.setMatrixAt(nQHF++, m);
@@ -1210,7 +1543,7 @@ export class EnvironmentProps {
     commit(this.polesFar, nPF);
 
     // 9. Poly Haven High-Poly 1m Barrels (2,682 tris) & Crates (6,576 tris):
-    // Shadow-casting only within shadowR, visually culled past 175m (Rapier3D colliders remain 100% active!)
+    // Shadow-casting only within smallPropShadowR, visually culled past 155m (Rapier3D colliders remain 100% active!)
     if (this.barrelNear && this.barrelFar) {
       this.barrelNear.castShadow = shOn;
       let nBN = 0, nBF = 0;
@@ -1222,7 +1555,7 @@ export class EnvironmentProps {
         const d2 = dx * dx + dz * dz;
         if (d2 > smallPropMaxR2) continue;
         const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.scale);
-        if (d2 <= shadowR2 && nBN < maxBN) {
+        if (d2 <= smallPropShadowR2 && nBN < maxBN) {
           this.barrelNear.setMatrixAt(nBN++, m);
         } else if (nBF < maxBF) {
           this.barrelFar.setMatrixAt(nBF++, m);
@@ -1242,7 +1575,7 @@ export class EnvironmentProps {
         const d2 = dx * dx + dz * dz;
         if (d2 > smallPropMaxR2) continue;
         const m = this.setYMatrix(t.wx - ox, t.wy, t.wz - oz, t.yaw, t.scale);
-        if (d2 <= shadowR2 && nCN < maxCN) {
+        if (d2 <= smallPropShadowR2 && nCN < maxCN) {
           this.crateNear.setMatrixAt(nCN++, m);
         } else if (nCF < maxCF) {
           this.crateFar.setMatrixAt(nCF++, m);
@@ -1566,6 +1899,29 @@ export class EnvironmentProps {
     if (changedGrid) this.lastCellX = Infinity;
   }
 
+  /** Read-only rotated OBB footprints of all active structures (used to clear wheat, sunflowers & grass cleanly underneath!). */
+  public get structureBounds(): readonly { wx: number; wz: number; cosY: number; sinY: number; hx: number; hz: number }[] {
+    return this.buildingBounds;
+  }
+
+  /**
+   * Lightweight zero-allocation OBB clearance check against all active structures
+   * (Farmsteads, Emporios, Gas Stations, Grain Elevators & their aprons/drive-through lanes).
+   */
+  public isClearOfStructures(wx: number, wz: number, margin = 2.0): boolean {
+    const bounds = this.buildingBounds;
+    for (let i = 0; i < bounds.length; i++) {
+      const b = bounds[i]!;
+      const dx = wx - b.wx;
+      const dz = wz - b.wz;
+      // Transform world delta into building local XZ frame (inverse of Ry(yaw))
+      const lx = dx * b.cosY - dz * b.sinY;
+      const lz = dx * b.sinY + dz * b.cosY;
+      if (Math.abs(lx) < b.hx + margin && Math.abs(lz) < b.hz + margin) return false;
+    }
+    return true;
+  }
+
   private rebuild(centerX: number, centerZ: number, originX: number, originZ: number): void {
     let nFarm = 0, nOutpost = 0, nRock = 0, nDiamondSign = 0, nRectSign = 0;
     let lineVert = 0;
@@ -1582,9 +1938,14 @@ export class EnvironmentProps {
     this.crateTransforms.length = 0;
     this.poplarTransforms.length = 0;
     this.elevatorTransforms.length = 0;
+    this.gasStationTransforms.length = 0;
     this.footprints.length = 0;
     this.structureCenters.length = 0;
     this.buildingBounds.length = 0;
+    this.signInstances.length = 0;
+    this.activeFallingSigns = 0;
+    this.signSafeRadius = 0;
+    this.rotorsDirty = true;
     this.colliders.length = 0;
     this.builtOriginX = originX;
     this.builtOriginZ = originZ;
@@ -1592,13 +1953,16 @@ export class EnvironmentProps {
 
     const r = this.propRadius;
     const dens = this.propDensity;
-    const maxPoplars = Math.min(96, Math.round(28 + dens * 62));
+    const maxPoplars = Math.min(96, Math.round(34 + dens * 62));
     const maxOaks = this.oakWoodFar.instanceMatrix.count;
     const maxMeadows = this.meadowWoodFar.instanceMatrix.count;
     const maxFences = this.fenceWoodFar.instanceMatrix.count;
     const maxRoundHay = this.roundHayCoreFar.instanceMatrix.count;
     const maxRectHay = this.rectHayCoreFar.instanceMatrix.count;
     const maxPoles = this.polesFar.instanceMatrix.count;
+    const maxBarrels = 120;
+    const maxCrates = 100;
+    const maxOutposts = this.outpostParts[0]?.instanceMatrix.count ?? 0;
 
     // Spatial anti-overlap guard: keeps buildings, trees, fences, bales & poles naturally separated (zero clipping!)
     const isClear = (wx: number, wz: number, pad: number): boolean => {
@@ -1611,34 +1975,65 @@ export class EnvironmentProps {
       }
       return true;
     };
-    const isStructureClear = (wx: number, wz: number, minGap: number): boolean => {
+    const isClearOfFences = (wx: number, wz: number, minGap: number): boolean => {
       const g2 = minGap * minGap;
-      for (let i = 0; i < this.structureCenters.length; i++) {
-        const s = this.structureCenters[i]!;
+      for (let i = 0; i < this.fenceTransforms.length; i++) {
+        const f = this.fenceTransforms[i]!;
+        const dx = wx - f.wx;
+        const dz = wz - f.wz;
+        if (dx * dx + dz * dz < g2) return false;
+      }
+      return true;
+    };
+    const isListClear = (list: { wx: number; wz: number }[], wx: number, wz: number, minGap: number): boolean => {
+      const g2 = minGap * minGap;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i]!;
         const dx = wx - s.wx;
         const dz = wz - s.wz;
         if (dx * dx + dz * dz < g2) return false;
       }
       return true;
     };
+    const isStructureClear = (wx: number, wz: number, minGap: number): boolean =>
+      isListClear(this.structureCenters, wx, wz, minGap);
     const markFootprint = (wx: number, wz: number, rad: number) => {
       this.footprints.push({ wx, wz, r: rad });
     };
-    // Exact rotated OBB guard for EVERY building part (barns, silos, windmills, outposts, water towers, grain elevators & weighbridges!)
+    // Exact rotated OBB guard for EVERY building part (barns, silos, windmills, outposts, gas stations, grain elevators & aprons!)
     const markBuildingBox = (wx: number, wz: number, yaw: number, hx: number, hz: number) => {
       this.buildingBounds.push({ wx, wz, cosY: Math.cos(yaw), sinY: Math.sin(yaw), hx, hz });
     };
-    const isClearOfBuildings = (wx: number, wz: number, margin: number): boolean => {
-      for (let i = 0; i < this.buildingBounds.length; i++) {
-        const b = this.buildingBounds[i]!;
-        const dx = wx - b.wx;
-        const dz = wz - b.wz;
-        // Transform world delta into building local XZ frame (inverse of Ry(yaw))
-        const lx = dx * b.cosY - dz * b.sinY;
-        const lz = dx * b.sinY + dz * b.cosY;
-        if (Math.abs(lx) < b.hx + margin && Math.abs(lz) < b.hz + margin) return false;
+    const isClearOfBuildings = (wx: number, wz: number, margin: number): boolean =>
+      this.isClearOfStructures(wx, wz, margin);
+
+    // Intersection clearance guard: ensures landmarks stay strictly clear of ALL asphalt & dirt road crossings
+    const isClearOfCrossings = (axis: number, c0: number, u: number, minGap: number): boolean => {
+      const otherAxis = 1 - axis;
+      const jMid = Math.round(u / 768);
+      for (let dj = -1; dj <= 1; dj++) {
+        const crossU = this.roads.line(otherAxis, jMid + dj, c0);
+        if (Math.abs(u - crossU) < minGap) return false;
       }
       return true;
+    };
+
+    // Exact perpendicular roadside offset + yaw facing +Z cleanly toward the curved road
+    const setRoadsidePose = (
+      axis: number,
+      c0: number,
+      slope: number,
+      invLen: number,
+      u: number,
+      side: number,
+      offDist: number,
+    ) => {
+      const nx = axis === 0 ? side * invLen : -side * slope * invLen;
+      const nz = axis === 0 ? -side * slope * invLen : side * invLen;
+      this.tmpPose.wx = (axis === 0 ? c0 : u) + nx * offDist;
+      this.tmpPose.wz = (axis === 0 ? u : c0) + nz * offDist;
+      this.tmpPose.yaw = Math.atan2(-nx, -nz);
+      return this.tmpPose;
     };
 
     const tryPlacePoplar = (
@@ -1652,8 +2047,9 @@ export class EnvironmentProps {
       if (this.poplarTransforms.length >= maxPoplars) return false;
       const s = this.roads.sample(wx, wz, this.tmpSample);
       if (s.asphalt < minRoad || s.dirt < minRoad - 1.5) return false;
-      // HARD GUARANTEE: never inside or touching ANY structure OBB (3.8m trunk + crown clearance) or any pole/tree!
-      if (!isClearOfBuildings(wx, wz, 3.8)) return false;
+      // HARD GUARANTEE: never inside or touching ANY structure OBB (4.0m trunk + crown clearance), ranch fence, or any pole/tree!
+      if (!isClearOfBuildings(wx, wz, 4.0)) return false;
+      if (!isClearOfFences(wx, wz, 2.8)) return false;
       if (!isClear(wx, wz, pad)) return false;
 
       const sc = 0.78 + hash(this.seed, seedA, seedB, 901) * 0.42;
@@ -1698,8 +2094,9 @@ export class EnvironmentProps {
     ): boolean => {
       const s = this.roads.sample(wx, wz, this.tmpSample);
       if (s.asphalt < minRoad || s.dirt < minRoad - 1.5) return false;
-      // HARD GUARANTEE: never inside or overhanging ANY structure OBB (5.4m full broadleaf canopy clearance) or any pole/tree!
-      if (!isClearOfBuildings(wx, wz, 5.4)) return false;
+      // HARD GUARANTEE: never inside or overhanging ANY structure OBB (5.6m full broadleaf canopy clearance), ranch fence, or any pole/tree!
+      if (!isClearOfBuildings(wx, wz, 5.6)) return false;
+      if (!isClearOfFences(wx, wz, 3.0)) return false;
       if (!isClear(wx, wz, pad)) return false;
 
       const sc = 0.78 + hash(this.seed, seedA, seedB, 260) * 0.52;
@@ -1754,7 +2151,8 @@ export class EnvironmentProps {
       if (this.fenceTransforms.length >= maxFences) return false;
       const s = this.roads.sample(px, pz, this.tmpSample);
       if (s.asphalt < minAsphalt || s.dirt < minDirt) return false;
-      if (!isClearOfBuildings(px, pz, 2.4)) return false;
+      if (!isClearOfBuildings(px, pz, 2.8)) return false;
+      if (!isClearOfFences(px, pz, 2.0)) return false;
       if (!isClear(px, pz, 1.35)) return false;
       this.fenceTransforms.push({ wx: px, wy: s.height - 0.05, wz: pz, yaw });
       this.colliders.push({
@@ -1771,7 +2169,219 @@ export class EnvironmentProps {
       return true;
     };
 
-    // 1. Roadside Utility Poles, Power Lines, Road Warning Signs, Highway Ranch Fences & Outposts (ALL TANGIBLE!)
+    const placeOutpost = (oWx: number, oWz: number, oYaw: number, groundY: number, seedA: number, seedB: number) => {
+      const cs = Math.cos(oYaw), sn = Math.sin(oYaw);
+      const mat = this.setYMatrix(oWx - originX, groundY, oWz - originZ, oYaw);
+      for (let p = 0; p < this.outpostParts.length; p++) {
+        this.outpostParts[p]!.setMatrixAt(nOutpost, mat);
+      }
+      nOutpost++;
+      this.outpostCenters.push({ wx: oWx, wz: oWz });
+      this.structureCenters.push({ wx: oWx, wz: oWz });
+
+      for (let ci = 0; ci < this.outpostColliderTemplates.length; ci++) {
+        const c = this.outpostColliderTemplates[ci]!;
+        const cwx = oWx + (c.lx * cs + c.lz * sn);
+        const cwz = oWz + (-c.lx * sn + c.lz * cs);
+        const cyaw = oYaw + c.ry;
+        markBuildingBox(cwx, cwz, cyaw, c.hx, c.hz);
+        this.colliders.push({
+          kind: c.kind,
+          wx: cwx,
+          wy: groundY + c.ly,
+          wz: cwz,
+          yaw: cyaw,
+          hx: c.hx,
+          hy: c.hy,
+          hz: c.hz,
+          label: ci === 0 ? 'outpost_main' : ci === 3 ? 'outpost_tower' : 'outpost_part',
+        });
+      }
+      // Keep entire Emporio building, veranda, wooden water tower base & front road apron 100% clear of wheat/grass/trees!
+      markBuildingBox(oWx + (1.0 * cs + 2.8 * sn), oWz + (-1.0 * sn + 2.8 * cs), oYaw, 11.8, 7.6);
+      markBuildingBox(oWx + 5.6 * sn, oWz + 5.6 * cs, oYaw, 11.4, 5.8);
+
+      // Flanking Lombardy Poplars behind the wooden water tower (OBB + pole/tree verified!)
+      for (let pt = 0; pt < 3; pt++) {
+        const lx = -9.5 + pt * 6.2;
+        const lz = -14.2 - (pt % 2) * 1.4;
+        const twx = oWx + (lx * cs + lz * sn);
+        const twz = oWz + (-lx * sn + lz * cs);
+        tryPlacePoplar(twx, twz, seedA + pt, seedB, 10.5, 2.2);
+      }
+      markFootprint(oWx, oWz, 18.5);
+      for (let p = 0; p < 2; p++) {
+        if (this.barrelTransforms.length >= maxBarrels) break;
+        const lx = 7.4 + p * 1.05, lz = 2.8 - p * 0.7;
+        const bx = oWx + (lx * cs + lz * sn);
+        const bz = oWz + (-lx * sn + lz * cs);
+        const bs = this.roads.sample(bx, bz, this.tmpSample);
+        const bsc = 0.96 + p * 0.08;
+        this.barrelTransforms.push({ wx: bx, wy: bs.height, wz: bz, yaw: oYaw + p * 1.4, scale: bsc });
+        this.colliders.push({
+          kind: 'cylinder',
+          wx: bx,
+          wy: bs.height + 0.52 * bsc,
+          wz: bz,
+          yaw: 0,
+          hx: 0.36 * bsc,
+          hy: 0.54 * bsc,
+          hz: 0.36 * bsc,
+          label: 'barrel',
+        });
+      }
+      for (let p = 0; p < 2; p++) {
+        if (this.crateTransforms.length >= maxCrates) break;
+        const lx = -7.2 - p * 1.25, lz = 3.2 + p * 0.4;
+        const kx = oWx + (lx * cs + lz * sn);
+        const kz = oWz + (-lx * sn + lz * cs);
+        const ks = this.roads.sample(kx, kz, this.tmpSample);
+        const ksc = 0.94 + p * 0.1;
+        const kyaw = oYaw + p * 0.55;
+        this.crateTransforms.push({ wx: kx, wy: ks.height, wz: kz, yaw: kyaw, scale: ksc });
+        this.colliders.push({
+          kind: 'box',
+          wx: kx,
+          wy: ks.height + 0.52 * ksc,
+          wz: kz,
+          yaw: kyaw,
+          hx: 0.54 * ksc,
+          hy: 0.54 * ksc,
+          hz: 0.54 * ksc,
+          label: 'crate',
+        });
+      }
+    };
+
+    const placeGasStation = (gWx: number, gWz: number, gYaw: number, groundY: number, seedA: number, seedB: number) => {
+      const cs = Math.cos(gYaw), sn = Math.sin(gYaw);
+      this.gasStationTransforms.push({ wx: gWx, wy: groundY, wz: gWz, yaw: gYaw, scale: 1.0 });
+      this.structureCenters.push({ wx: gWx, wz: gWz });
+
+      // Register full Gas Station OBB footprint (x:[-7.35,7.48], z:[-8.32,7.45] + apron buffer) in buildingBounds
+      // so ZERO trees, poles, fences, hay bales, signs, or boulders EVER overlap the station or its fuel lanes!
+      markBuildingBox(gWx + (0.06 * cs - 0.44 * sn), gWz + (-0.06 * sn - 0.44 * cs), gYaw, 8.8, 9.2);
+      // Front highway driveway apron clearance (keeps fences, boulders & signs cleanly clear of angled entry/exit lanes!)
+      markBuildingBox(gWx + 8.0 * sn, gWz + 8.0 * cs, gYaw, 10.6, 3.2);
+
+      // Exact tangible Rapier3D colliders — leaving forecourt fuel lanes z:[-0.88, 2.91] & z:[4.39, 7.45] 100% OPEN & DRIVABLE!
+      const gasBoxes: [number, number, number, number, number, number, string][] = [
+        [-0.04, 2.36, -4.60, 6.00, 2.40, 3.72, 'gas_station_building'], // Station_Main_Building: x[-6.04,5.96], y[-0.08,4.71], z[-8.32,-0.88]
+        [-1.65, 2.47,  3.65, 3.83, 2.47, 0.74, 'gas_station_island'],   // Fuel_Pump_Island + pumps + columns: x[-5.48,2.18], y[0,4.94], z[2.91,4.39]
+        [ 6.55, 3.08,  4.65, 0.93, 3.08, 0.36, 'gas_station_totem'],    // Roadside_Price_Totem: x[5.62,7.48], y[0,6.15], z[4.29,5.01]
+        [ 6.25, 0.71, -1.25, 0.27, 0.71, 0.27, 'gas_station_air'],      // Air_Water_Station: x[5.98,6.52], y[0,1.42], z[-1.52,-0.98]
+      ];
+      for (let ci = 0; ci < gasBoxes.length; ci++) {
+        const [lx, ly, lz, hx, hy, hz, lbl] = gasBoxes[ci]!;
+        const cwx = gWx + (lx * cs + lz * sn);
+        const cwz = gWz + (-lx * sn + lz * cs);
+        this.colliders.push({
+          kind: 'box',
+          wx: cwx,
+          wy: groundY + ly,
+          wz: cwz,
+          yaw: gYaw,
+          hx,
+          hy,
+          hz,
+          label: lbl,
+        });
+      }
+
+      // Scenic backdrop of 3 Lombardy Poplars cleanly behind the station building (strictly OBB-verified!)
+      for (let pt = 0; pt < 3; pt++) {
+        const lx = -6.2 + pt * 6.0;
+        const lz = -14.8 - (pt % 2) * 1.3;
+        tryPlacePoplar(gWx + (lx * cs + lz * sn), gWz + (-lx * sn + lz * cs), seedA + pt, seedB, 11.5, 2.2);
+      }
+      markFootprint(gWx, gWz, 19.0);
+    };
+
+    const placeGrainElevator = (eWx: number, eWz: number, eYaw: number, groundY: number, seedA: number, seedB: number) => {
+      const cs = Math.cos(eYaw), sn = Math.sin(eYaw);
+      const sc = 1.0;
+
+      this.elevatorTransforms.push({ wx: eWx, wy: groundY, wz: eWz, yaw: eYaw, scale: sc });
+      this.structureCenters.push({ wx: eWx, wz: eWz });
+
+      // Compound TANGIBLE Rapier3D colliders (leaving the x:+2.0..+4.75 weighbridge lane drivable!)
+      const elevBoxes: [number, number, number, number, number, number, string][] = [
+        [-1.15, 6.5, 0.0, 2.62, 6.5, 2.48, 'elevator_tower'],
+        [-5.88, 6.0, 0.05, 2.12, 6.0, 2.45, 'elevator_bins'],
+        [6.08, 2.3, 0.0, 1.25, 2.3, 3.2, 'elevator_office'],
+        [0.0, 0.55, 3.22, 0.65, 0.55, 0.62, 'elevator_sacks'],
+      ];
+      for (let ci = 0; ci < elevBoxes.length; ci++) {
+        const [lx, ly, lz, hx, hy, hz, lbl] = elevBoxes[ci]!;
+        const cwx = eWx + (lx * cs + lz * sn) * sc;
+        const cwz = eWz + (-lx * sn + lz * cs) * sc;
+        markBuildingBox(cwx, cwz, eYaw, hx * sc, hz * sc);
+        this.colliders.push({
+          kind: 'box',
+          wx: cwx,
+          wy: groundY + ly * sc,
+          wz: cwz,
+          yaw: eYaw,
+          hx: hx * sc,
+          hy: hy * sc,
+          hz: hz * sc,
+          label: lbl,
+        });
+      }
+      // Keep the entire grain elevator compound (bins apron, grain sacks, office, barrels/crates & weighbridge lane) clear of crops/trees/fences!
+      markBuildingBox(eWx + (0.8 * cs + 1.5 * sn) * sc, eWz + (-0.8 * sn + 1.5 * cs) * sc, eYaw, 9.8 * sc, 6.2 * sc);
+      markBuildingBox(eWx + (3.35 * cs + 2.5 * sn) * sc, eWz + (-3.35 * sn + 2.5 * cs) * sc, eYaw, 2.8 * sc, 7.2 * sc);
+
+      // 3 Lombardy Poplars behind the hopper bins (OBB + pole/tree verified!)
+      for (let pt = 0; pt < 3; pt++) {
+        const lx = -8.5 + pt * 5.8;
+        const lz = -9.8 - (pt % 2) * 1.4;
+        tryPlacePoplar(eWx + (lx * cs + lz * sn), eWz + (-lx * sn + lz * cs), seedA + pt, seedB, 11.5, 2.2);
+      }
+      markFootprint(eWx, eWz, 19.5);
+      for (let p = 0; p < 2; p++) {
+        if (this.barrelTransforms.length >= maxBarrels) break;
+        const lx = 8.4 + p * 0.95, lz = 1.6 - p * 0.7;
+        const bx = eWx + (lx * cs + lz * sn);
+        const bz = eWz + (-lx * sn + lz * cs);
+        const bs = this.roads.sample(bx, bz, this.tmpSample);
+        const bsc = 0.96 + p * 0.08;
+        this.barrelTransforms.push({ wx: bx, wy: bs.height, wz: bz, yaw: eYaw + p * 1.3, scale: bsc });
+        this.colliders.push({
+          kind: 'cylinder',
+          wx: bx,
+          wy: bs.height + 0.52 * bsc,
+          wz: bz,
+          yaw: 0,
+          hx: 0.36 * bsc,
+          hy: 0.54 * bsc,
+          hz: 0.36 * bsc,
+          label: 'barrel',
+        });
+      }
+      for (let p = 0; p < 2; p++) {
+        if (this.crateTransforms.length >= maxCrates) break;
+        const lx = 8.6 + p * 1.2, lz = -1.6 - p * 0.4;
+        const kx = eWx + (lx * cs + lz * sn);
+        const kz = eWz + (-lx * sn + lz * cs);
+        const ks = this.roads.sample(kx, kz, this.tmpSample);
+        const ksc = 0.95 + p * 0.08;
+        const kyaw = eYaw + p * 0.4;
+        this.crateTransforms.push({ wx: kx, wy: ks.height, wz: kz, yaw: kyaw, scale: ksc });
+        this.colliders.push({
+          kind: 'box',
+          wx: kx,
+          wy: ks.height + 0.52 * ksc,
+          wz: kz,
+          yaw: kyaw,
+          hx: 0.54 * ksc,
+          hy: 0.54 * ksc,
+          hz: 0.54 * ksc,
+          label: 'crate',
+        });
+      }
+    };
+
     const poleSpacing = 76;
     const minWX = (centerX - r) * CELL_SIZE;
     const maxWX = (centerX + r + 1) * CELL_SIZE;
@@ -1797,6 +2407,151 @@ export class EnvironmentProps {
       }
     };
 
+    // 0. Pass 0 — Flagship Roadside Landmarks (Gas Stations, Emporios & Grain Elevators) FIRST
+    // Placed at mid-spans u = (k + 0.5) * 76 (38m clear of utility poles & signs on both sides!)
+    // so poles, highway signs, ranch fences & trees NEVER overlap or block landmark driveways!
+    const GAS_BLOCK = 13;         // 988m macro-block with 0..2 slot jitter -> >=836m along same highway + strict >=780m global check
+    const EMPORIO_BLOCK = 8;      // 608m macro-block on asphalt -> >=532m along same highway + strict >=500m global check
+    const DIRT_EMPORIO_BLOCK = 10;// 760m macro-block on dirt roads -> scenic rural crossroads Emporios!
+    const ELEV_BLOCK = 9;         // 684m macro-block on asphalt -> >=608m along same highway + strict >=580m global check
+
+    for (let axis = 0; axis < 2; axis++) {
+      const minA = axis === 0 ? minWX : minWZ;
+      const maxA = axis === 0 ? maxWX : maxWZ;
+      const minAlong = axis === 0 ? minWZ : minWX;
+      const maxAlong = axis === 0 ? maxWZ : maxWX;
+      const iMin = Math.floor(minA / 768) - 1;
+      const iMax = Math.ceil(maxA / 768) + 1;
+
+      for (let i = iMin; i <= iMax; i++) {
+        const isAsphaltRoad = ((i % 3) + 3) % 3 === 0;
+        const kStart = Math.floor(minAlong / poleSpacing);
+        const kEnd = Math.ceil(maxAlong / poleSpacing);
+
+        for (let k = kStart; k <= kEnd; k++) {
+          const u = (k + 0.5) * poleSpacing;
+          if (!this.roads.segmentExists(axis as 0 | 1, i, u)) continue;
+
+          if (isAsphaltRoad) {
+            // 0A. Roadside Gas Station (gas_station.glb — front +Z facing highway, strict >=780m min spacing, >=32m from crossings!)
+            const gBlock = Math.floor(k / GAS_BLOCK);
+            const gInBlock = ((k % GAS_BLOCK) + GAS_BLOCK) % GAS_BLOCK;
+            const gTarget = Math.floor(hash(this.seed, axis * 59 + i, gBlock, 811) * 3);
+            if (gInBlock === gTarget && this.gasStationTransforms.length < 8) {
+              const rndG = hash(this.seed, axis * 61 + i, gBlock, 812);
+              if (rndG < 0.62) {
+                const c0 = this.roads.line(axis, i, u);
+                if (isClearOfCrossings(axis, c0, u, 44)) {
+                  const slope = this.roads.line(axis, i, u + 1) - c0;
+                  const invLen = 1 / Math.hypot(1, slope);
+                  const prefSide = hash(this.seed, axis * 67 + i, gBlock, 813) > 0.5 ? 1 : -1;
+                  for (let attempt = 0; attempt < 2; attempt++) {
+                    const side = attempt === 0 ? prefSide : -prefSide;
+                    const pose = setRoadsidePose(axis, c0, slope, invLen, u, side, 17.5);
+                    const gWx = pose.wx, gWz = pose.wz, gYaw = pose.yaw;
+                    const gs = this.roads.sample(gWx, gWz, this.tmpSample);
+                    if (gs.asphalt < 10.5 || gs.dirt < 15.0) continue;
+                    // Verify front apron/canopy (+7.2m local +Z) stays strictly clear of asphalt & dirt roads
+                    const fSn = Math.sin(gYaw), fCs = Math.cos(gYaw);
+                    const fs = this.roads.sample(gWx + 7.2 * fSn, gWz + 7.2 * fCs, this.tmpSample2);
+                    if (fs.asphalt < 3.2 || fs.dirt < 8.5) continue;
+                    if (!isListClear(this.gasStationTransforms, gWx, gWz, 780)) continue;
+                    if (!isStructureClear(gWx, gWz, 165) || !isClearOfBuildings(gWx, gWz, 12) || !isClear(gWx, gWz, 18)) continue;
+                    const groundY = Math.min(gs.height, fs.height + 0.14) - 0.05;
+                    placeGasStation(gWx, gWz, gYaw, groundY, axis * 101 + i * 13, k);
+                    break;
+                  }
+                }
+              }
+            }
+
+            // 0B. Roadside Steppe Emporium & Water Tower (3x-4x more frequent & reliable, strict >=500m min spacing!)
+            const oBlock = Math.floor(k / EMPORIO_BLOCK);
+            const oInBlock = ((k % EMPORIO_BLOCK) + EMPORIO_BLOCK) % EMPORIO_BLOCK;
+            const oTarget = Math.floor(hash(this.seed, axis * 31 + i, oBlock, 715) * 2);
+            if (oInBlock === oTarget && nOutpost < maxOutposts) {
+              const rndO = hash(this.seed, axis * 31 + i, oBlock, 717);
+              if (rndO < 0.72) {
+                const c0 = this.roads.line(axis, i, u);
+                if (isClearOfCrossings(axis, c0, u, 36)) {
+                  const slope = this.roads.line(axis, i, u + 1) - c0;
+                  const invLen = 1 / Math.hypot(1, slope);
+                  const prefSide = hash(this.seed, axis * 19 + i, oBlock, 718) > 0.5 ? 1 : -1;
+                  for (let attempt = 0; attempt < 2; attempt++) {
+                    const side = attempt === 0 ? prefSide : -prefSide;
+                    const pose = setRoadsidePose(axis, c0, slope, invLen, u, side, 18.2);
+                    const oWx = pose.wx, oWz = pose.wz, oYaw = pose.yaw;
+                    const os = this.roads.sample(oWx, oWz, this.tmpSample);
+                    if (os.asphalt < 11.0 || os.dirt < 13.0) continue;
+                    if (!isListClear(this.outpostCenters, oWx, oWz, 500)) continue;
+                    if (!isStructureClear(oWx, oWz, 150) || !isClearOfBuildings(oWx, oWz, 12) || !isClear(oWx, oWz, 16)) continue;
+                    placeOutpost(oWx, oWz, oYaw, os.height - 0.22, axis * 91 + i * 7, k);
+                    break;
+                  }
+                }
+              }
+            }
+
+            // 0C. Iconic Roadside Great Plains Grain Elevator (open drive-through weighbridge + solid tower/bins/office!)
+            const eBlock = Math.floor(k / ELEV_BLOCK);
+            const eInBlock = ((k % ELEV_BLOCK) + ELEV_BLOCK) % ELEV_BLOCK;
+            const eTarget = Math.floor(hash(this.seed, axis * 37 + i, eBlock, 729) * 2);
+            if (eInBlock === eTarget && this.elevatorTransforms.length < 12) {
+              const rndE = hash(this.seed, axis * 37 + i, eBlock, 731);
+              if (rndE < 0.54) {
+                const c0 = this.roads.line(axis, i, u);
+                if (isClearOfCrossings(axis, c0, u, 38)) {
+                  const slope = this.roads.line(axis, i, u + 1) - c0;
+                  const invLen = 1 / Math.hypot(1, slope);
+                  const prefSide = hash(this.seed, axis * 23 + i, eBlock, 732) > 0.5 ? 1 : -1;
+                  for (let attempt = 0; attempt < 2; attempt++) {
+                    const side = attempt === 0 ? prefSide : -prefSide;
+                    const pose = setRoadsidePose(axis, c0, slope, invLen, u, side, 19.5);
+                    const eWx = pose.wx, eWz = pose.wz, eYaw = pose.yaw;
+                    const es = this.roads.sample(eWx, eWz, this.tmpSample);
+                    if (es.asphalt < 11.5 || es.dirt < 13.5) continue;
+                    if (!isListClear(this.elevatorTransforms, eWx, eWz, 580)) continue;
+                    if (!isStructureClear(eWx, eWz, 160) || !isClearOfBuildings(eWx, eWz, 14) || !isClear(eWx, eWz, 18)) continue;
+                    placeGrainElevator(eWx, eWz, eYaw, es.height - 0.14, axis * 83 + i * 11, k);
+                    break;
+                  }
+                }
+              }
+            }
+          } else {
+            // 0D. Rural Dirt-Road Emporios (discoverable off the main highways too, keeping strict >=500m min spacing!)
+            const dBlock = Math.floor(k / DIRT_EMPORIO_BLOCK);
+            const dInBlock = ((k % DIRT_EMPORIO_BLOCK) + DIRT_EMPORIO_BLOCK) % DIRT_EMPORIO_BLOCK;
+            const dTarget = Math.floor(hash(this.seed, axis * 47 + i, dBlock, 721) * 2);
+            if (dInBlock === dTarget && nOutpost < maxOutposts) {
+              const rndOD = hash(this.seed, axis * 47 + i, dBlock, 722);
+              if (rndOD < 0.34) {
+                const c0 = this.roads.line(axis, i, u);
+                const roadCenterS = this.roads.sample(axis === 0 ? c0 : u, axis === 0 ? u : c0, this.tmpSample);
+                if (roadCenterS.dirt < 1.0 && isClearOfCrossings(axis, c0, u, 34)) {
+                  const slope = this.roads.line(axis, i, u + 1) - c0;
+                  const invLen = 1 / Math.hypot(1, slope);
+                  const prefSide = hash(this.seed, axis * 53 + i, dBlock, 723) > 0.5 ? 1 : -1;
+                  for (let attempt = 0; attempt < 2; attempt++) {
+                    const side = attempt === 0 ? prefSide : -prefSide;
+                    const pose = setRoadsidePose(axis, c0, slope, invLen, u, side, 16.5);
+                    const oWx = pose.wx, oWz = pose.wz, oYaw = pose.yaw;
+                    const os = this.roads.sample(oWx, oWz, this.tmpSample);
+                    if (os.dirt < 10.5 || os.asphalt < 16.0) continue;
+                    if (!isListClear(this.outpostCenters, oWx, oWz, 500)) continue;
+                    if (!isStructureClear(oWx, oWz, 150) || !isClearOfBuildings(oWx, oWz, 12) || !isClear(oWx, oWz, 16)) continue;
+                    placeOutpost(oWx, oWz, oYaw, os.height - 0.22, axis * 97 + i * 7, k);
+                    break;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 1. Roadside Utility Poles, Power Lines, Road Warning Signs & Highway Ranch Fences (ALL TANGIBLE!)
     for (let axis = 0; axis < 2; axis++) {
       const minA = axis === 0 ? minWX : minWZ;
       const maxA = axis === 0 ? maxWX : maxWZ;
@@ -1813,6 +2568,10 @@ export class EnvironmentProps {
 
         for (let k = kStart; k <= kEnd; k++) {
           const u = k * poleSpacing;
+          if (!this.roads.segmentExists(axis as 0 | 1, i, u)) {
+            hasPrev = false;
+            continue;
+          }
           const c0 = this.roads.line(axis, i, u);
           const slope = this.roads.line(axis, i, u + 1) - c0;
           const invLen = 1 / Math.hypot(1, slope);
@@ -1820,11 +2579,12 @@ export class EnvironmentProps {
           const wx = axis === 0 ? c0 + offset * invLen : u;
           const wz = axis === 0 ? u : c0 + offset * invLen;
           const smp = this.roads.sample(wx, wz, this.tmpSample);
-          if (smp.asphalt < 2.2 || smp.dirt < 2.2) {
+          if (smp.asphalt < 2.2 || smp.dirt < 2.2 || !isClearOfBuildings(wx, wz, 1.5)) {
             hasPrev = false;
             continue;
           }
-          const yaw = axis === 0 ? Math.atan(slope) : Math.atan(slope) + Math.PI / 2;
+          // Exact highway-aligned yaw: local +Z runs along highway tangent, local +X (crossarm) is strictly perpendicular!
+          const yaw = axis === 0 ? Math.atan(slope) : Math.PI / 2 - Math.atan(slope);
           const sx = wx - originX;
           const sz = wz - originZ;
           if (this.poleTransforms.length < maxPoles) {
@@ -1841,282 +2601,126 @@ export class EnvironmentProps {
               hz: 0.25,
               label: 'pole',
             });
+
+            const px = Math.cos(yaw) * 1.1;
+            const pz = -Math.sin(yaw) * 1.1;
+            const armY = smp.height + 9.15;
+            if (hasPrev) {
+              pushLine(prevX - prevPerpX, prevY, prevZ - prevPerpZ, sx - px, armY, sz - pz);
+              pushLine(prevX + prevPerpX, prevY, prevZ + prevPerpZ, sx + px, armY, sz + pz);
+            }
+            prevX = sx;
+            prevY = armY;
+            prevZ = sz;
+            prevPerpX = px;
+            prevPerpZ = pz;
+            hasPrev = true;
+          } else {
+            hasPrev = false;
           }
 
-          const px = Math.cos(yaw) * 1.1;
-          const pz = -Math.sin(yaw) * 1.1;
-          if (hasPrev) {
-            pushLine(prevX - prevPerpX, prevY, prevZ - prevPerpZ, sx - px, smp.height + 9.2, sz - pz);
-            pushLine(prevX + prevPerpX, prevY, prevZ + prevPerpZ, sx + px, smp.height + 9.2, sz + pz);
-          }
-          prevX = sx;
-          prevY = smp.height + 9.2;
-          prevZ = sz;
-          prevPerpX = px;
-          prevPerpZ = pz;
-          hasPrev = true;
-
-          // Highway warning & regulatory signs on both verges facing oncoming traffic (NEVER blank, ALL TANGIBLE!)
+          // Highway warning & regulatory signs on both verges facing oncoming traffic (NEVER blank, KNOCKABLE on impact!)
           if (k % 3 === 0) {
             const onRight = (k & 1) === 0;
             const sideSign = onRight ? -1 : 1;
             const signWx = axis === 0 ? c0 + sideSign * 6.4 * invLen : u;
             const signWz = axis === 0 ? u : c0 + sideSign * 6.4 * invLen;
             const ss = this.roads.sample(signWx, signWz, this.tmpSample);
-            if (ss.asphalt > 1.5 && ss.dirt > 1.5) {
+            if (ss.asphalt > 1.5 && ss.dirt > 1.5 && isClearOfBuildings(signWx, signWz, 3.5)) {
               const flipFront = axis === 0 ? sideSign < 0 : sideSign > 0;
               const faceYaw = flipFront ? yaw + Math.PI : yaw;
               const isRect = hash(this.seed, axis * 53 + i, k, 611) < 0.36;
-              const mat = this.setYMatrix(signWx - originX, ss.height - 0.1, signWz - originZ, faceYaw);
+              const signKey = `${axis}:${i}:${k}`;
+              const prevFall = this.knockedSigns.get(signKey);
+              let wy = ss.height - 0.1;
+              if (prevFall) {
+                wy = this.roads.sample(signWx + prevFall.slideX, signWz + prevFall.slideZ, this.tmpSample2).height - 0.1;
+              }
               if (isRect && nRectSign < this.rectSignPosts.instanceMatrix.count) {
                 const variant = Math.floor(hash(this.seed, axis * 71 + i, k, 613) * 4) % 4;
-                this.rectSignPosts.setMatrixAt(nRectSign, mat);
-                this.rectSignFaces.setMatrixAt(nRectSign, mat);
-                this.rectSignIdxAttr.setX(nRectSign, variant);
-                nRectSign++;
-                markFootprint(signWx, signWz, 2.2);
-                this.colliders.push({
-                  kind: 'cylinder',
+                const instIdx = nRectSign++;
+                const state = {
+                  key: signKey,
+                  kind: 'rect' as const,
+                  idx: instIdx,
                   wx: signWx,
-                  wy: ss.height + 1.35,
+                  wy,
                   wz: signWz,
-                  yaw: 0,
-                  hx: 0.18,
-                  hy: 1.45,
-                  hz: 0.18,
-                  label: 'sign',
-                });
+                  faceYaw,
+                  knocked: !!prevFall,
+                  settled: prevFall ? prevFall.settled : false,
+                  fallDirX: prevFall?.fallDirX ?? 0,
+                  fallDirZ: prevFall?.fallDirZ ?? 1,
+                  pitch: prevFall?.pitch ?? 0,
+                  pitchVel: prevFall?.pitchVel ?? 0,
+                  restPitch: prevFall?.restPitch ?? 1.51,
+                  slideX: prevFall?.slideX ?? 0,
+                  slideZ: prevFall?.slideZ ?? 0,
+                  slideVx: prevFall?.slideVx ?? 0,
+                  slideVz: prevFall?.slideVz ?? 0,
+                  saved: prevFall ?? null,
+                };
+                if (state.knocked && !state.settled) this.activeFallingSigns++;
+                this.signInstances.push(state);
+                const mat = prevFall
+                  ? this.composeSignMatrix(state, originX, originZ)
+                  : this.setYMatrix(signWx - originX, wy, signWz - originZ, faceYaw);
+                this.rectSignPosts.setMatrixAt(instIdx, mat);
+                this.rectSignFaces.setMatrixAt(instIdx, mat);
+                this.rectSignIdxAttr.setX(instIdx, variant);
+                markFootprint(signWx, signWz, 2.2);
               } else if (nDiamondSign < this.diamondSignPosts.instanceMatrix.count) {
                 const variant = Math.floor(hash(this.seed, axis * 71 + i, k, 612) * 6) % 6;
-                this.diamondSignPosts.setMatrixAt(nDiamondSign, mat);
-                this.diamondSignFaces.setMatrixAt(nDiamondSign, mat);
-                this.diamondSignIdxAttr.setX(nDiamondSign, variant);
-                nDiamondSign++;
-                markFootprint(signWx, signWz, 2.2);
-                this.colliders.push({
-                  kind: 'cylinder',
+                const instIdx = nDiamondSign++;
+                const state = {
+                  key: signKey,
+                  kind: 'diamond' as const,
+                  idx: instIdx,
                   wx: signWx,
-                  wy: ss.height + 1.35,
+                  wy,
                   wz: signWz,
-                  yaw: 0,
-                  hx: 0.18,
-                  hy: 1.45,
-                  hz: 0.18,
-                  label: 'sign',
-                });
+                  faceYaw,
+                  knocked: !!prevFall,
+                  settled: prevFall ? prevFall.settled : false,
+                  fallDirX: prevFall?.fallDirX ?? 0,
+                  fallDirZ: prevFall?.fallDirZ ?? 1,
+                  pitch: prevFall?.pitch ?? 0,
+                  pitchVel: prevFall?.pitchVel ?? 0,
+                  restPitch: prevFall?.restPitch ?? 1.51,
+                  slideX: prevFall?.slideX ?? 0,
+                  slideZ: prevFall?.slideZ ?? 0,
+                  slideVx: prevFall?.slideVx ?? 0,
+                  slideVz: prevFall?.slideVz ?? 0,
+                  saved: prevFall ?? null,
+                };
+                if (state.knocked && !state.settled) this.activeFallingSigns++;
+                this.signInstances.push(state);
+                const mat = prevFall
+                  ? this.composeSignMatrix(state, originX, originZ)
+                  : this.setYMatrix(signWx - originX, wy, signWz - originZ, faceYaw);
+                this.diamondSignPosts.setMatrixAt(instIdx, mat);
+                this.diamondSignFaces.setMatrixAt(instIdx, mat);
+                this.diamondSignIdxAttr.setX(instIdx, variant);
+                markFootprint(signWx, signWz, 2.2);
               }
             }
           }
 
-          // Rare Roadside Steppe Emporium & Water Tower (along asphalt highway edges, well-spaced, with poplar backdrop & crates!)
-          if (k % 8 === 3 && nOutpost < (this.outpostParts[0]?.instanceMatrix.count ?? 0)) {
-            const rndO = hash(this.seed, axis * 31 + i, k, 717);
-            if (rndO < 0.42) {
-              const side = hash(this.seed, axis * 19 + i, k, 718) > 0.5 ? 1 : -1;
-              const offRoad = side * 18.2;
-              const oWx = axis === 0 ? c0 + offRoad * invLen : u;
-              const oWz = axis === 0 ? u : c0 + offRoad * invLen;
-              const os = this.roads.sample(oWx, oWz, this.tmpSample);
-              if (os.asphalt > 11.5 && os.dirt > 13.5 && isStructureClear(oWx, oWz, 145) && isClear(oWx, oWz, 16)) {
-                const roadDirX = axis === 0 ? -side * invLen : 0;
-                const roadDirZ = axis === 0 ? 0 : -side * invLen;
-                const oYaw = Math.atan2(roadDirX, roadDirZ);
-                const groundY = os.height - 0.22;
-                const cs = Math.cos(oYaw), sn = Math.sin(oYaw);
-
-                const mat = this.setYMatrix(oWx - originX, groundY, oWz - originZ, oYaw);
-                for (let p = 0; p < this.outpostParts.length; p++) {
-                  this.outpostParts[p]!.setMatrixAt(nOutpost, mat);
-                }
-                nOutpost++;
-                this.outpostCenters.push({ wx: oWx, wz: oWz });
-                this.structureCenters.push({ wx: oWx, wz: oWz });
-
-                for (let ci = 0; ci < this.outpostColliderTemplates.length; ci++) {
-                  const c = this.outpostColliderTemplates[ci]!;
-                  const cwx = oWx + (c.lx * cs + c.lz * sn);
-                  const cwz = oWz + (-c.lx * sn + c.lz * cs);
-                  const cyaw = oYaw + c.ry;
-                  markBuildingBox(cwx, cwz, cyaw, c.hx, c.hz);
-                  this.colliders.push({
-                    kind: c.kind,
-                    wx: cwx,
-                    wy: groundY + c.ly,
-                    wz: cwz,
-                    yaw: cyaw,
-                    hx: c.hx,
-                    hy: c.hy,
-                    hz: c.hz,
-                    label: ci === 0 ? 'outpost_main' : ci === 3 ? 'outpost_tower' : 'outpost_part',
-                  });
-                }
-                // Keep front veranda & road entry apron clear of trees/fences
-                markBuildingBox(oWx + 4.5 * sn, oWz + 4.5 * cs, oYaw, 9.0, 5.0);
-
-                // Flanking Lombardy Poplars behind the wooden water tower (OBB + pole/tree verified!)
-                for (let pt = 0; pt < 3; pt++) {
-                  const lx = -9.5 + pt * 6.2;
-                  const lz = -13.5 - (pt % 2) * 1.4;
-                  const twx = oWx + (lx * cs + lz * sn);
-                  const twz = oWz + (-lx * sn + lz * cs);
-                  tryPlacePoplar(twx, twz, axis * 91 + i * 7 + pt, k, 11.0, 2.2);
-                }
-                markFootprint(oWx, oWz, 18.5);
-                for (let p = 0; p < 2; p++) {
-                  const lx = 7.4 + p * 1.05, lz = 2.8 - p * 0.7;
-                  const bx = oWx + (lx * cs + lz * sn);
-                  const bz = oWz + (-lx * sn + lz * cs);
-                  const bs = this.roads.sample(bx, bz, this.tmpSample);
-                  const bsc = 0.96 + p * 0.08;
-                  this.barrelTransforms.push({ wx: bx, wy: bs.height, wz: bz, yaw: oYaw + p * 1.4, scale: bsc });
-                  this.colliders.push({
-                    kind: 'cylinder',
-                    wx: bx,
-                    wy: bs.height + 0.52 * bsc,
-                    wz: bz,
-                    yaw: 0,
-                    hx: 0.36 * bsc,
-                    hy: 0.54 * bsc,
-                    hz: 0.36 * bsc,
-                    label: 'barrel',
-                  });
-                }
-                for (let p = 0; p < 2; p++) {
-                  const lx = -7.2 - p * 1.25, lz = 3.2 + p * 0.4;
-                  const kx = oWx + (lx * cs + lz * sn);
-                  const kz = oWz + (-lx * sn + lz * cs);
-                  const ks = this.roads.sample(kx, kz, this.tmpSample);
-                  const ksc = 0.94 + p * 0.1;
-                  const kyaw = oYaw + p * 0.55;
-                  this.crateTransforms.push({ wx: kx, wy: ks.height, wz: kz, yaw: kyaw, scale: ksc });
-                  this.colliders.push({
-                    kind: 'box',
-                    wx: kx,
-                    wy: ks.height + 0.52 * ksc,
-                    wz: kz,
-                    yaw: kyaw,
-                    hx: 0.54 * ksc,
-                    hy: 0.54 * ksc,
-                    hz: 0.54 * ksc,
-                    label: 'crate',
-                  });
-                }
-              }
-            }
-          }
-
-          // Iconic Roadside Great Plains Grain Elevator (modelli/grain_elevator_3d.glb — open drive-through weighbridge + solid tower/bins/office!)
-          if (k % 5 === 2 && this.elevatorTransforms.length < 12) {
-            const rndE = hash(this.seed, axis * 37 + i, k, 731);
-            if (rndE < 0.48) {
-              const side = hash(this.seed, axis * 23 + i, k, 732) > 0.5 ? 1 : -1;
-              const offRoad = side * 19.5;
-              const eWx = axis === 0 ? c0 + offRoad * invLen : u;
-              const eWz = axis === 0 ? u : c0 + offRoad * invLen;
-              const es = this.roads.sample(eWx, eWz, this.tmpSample);
-              if (es.asphalt > 12.0 && es.dirt > 14.0 && isStructureClear(eWx, eWz, 155) && isClear(eWx, eWz, 18)) {
-                // Orient +Z (Main Elevator Sign, Weigh Scale Sign & Burlap Sacks) cleanly facing the highway!
-                const roadDirX = axis === 0 ? -side * invLen : 0;
-                const roadDirZ = axis === 0 ? 0 : -side * invLen;
-                const eYaw = Math.atan2(roadDirX, roadDirZ);
-                const groundY = es.height - 0.14;
-                const cs = Math.cos(eYaw), sn = Math.sin(eYaw);
-                const sc = 1.0;
-
-                this.elevatorTransforms.push({ wx: eWx, wy: groundY, wz: eWz, yaw: eYaw, scale: sc });
-                this.structureCenters.push({ wx: eWx, wz: eWz });
-
-                // Compound TANGIBLE Rapier3D colliders (leaving the x:+2.0..+4.75 weighbridge lane drivable!)
-                const elevBoxes: [number, number, number, number, number, number, string][] = [
-                  [-1.15, 6.5, 0.0, 2.62, 6.5, 2.48, 'elevator_tower'],
-                  [-5.88, 6.0, 0.05, 2.12, 6.0, 2.45, 'elevator_bins'],
-                  [6.08, 2.3, 0.0, 1.25, 2.3, 3.2, 'elevator_office'],
-                  [0.0, 0.55, 3.22, 0.65, 0.55, 0.62, 'elevator_sacks'],
-                ];
-                for (let ci = 0; ci < elevBoxes.length; ci++) {
-                  const [lx, ly, lz, hx, hy, hz, lbl] = elevBoxes[ci]!;
-                  const cwx = eWx + (lx * cs + lz * sn) * sc;
-                  const cwz = eWz + (-lx * sn + lz * cs) * sc;
-                  markBuildingBox(cwx, cwz, eYaw, hx * sc, hz * sc);
-                  this.colliders.push({
-                    kind: 'box',
-                    wx: cwx,
-                    wy: groundY + ly * sc,
-                    wz: cwz,
-                    yaw: eYaw,
-                    hx: hx * sc,
-                    hy: hy * sc,
-                    hz: hz * sc,
-                    label: lbl,
-                  });
-                }
-                // Keep the open drive-through weighbridge lane & front approach apron strictly clear of trees/fences!
-                markBuildingBox(eWx + (3.35 * cs) * sc, eWz + (-3.35 * sn) * sc, eYaw, 2.2 * sc, 5.5 * sc);
-
-                // 3 Lombardy Poplars behind the hopper bins (OBB + pole/tree verified!)
-                for (let pt = 0; pt < 3; pt++) {
-                  const lx = -8.5 + pt * 5.8;
-                  const lz = -9.6 - (pt % 2) * 1.4;
-                  tryPlacePoplar(eWx + (lx * cs + lz * sn), eWz + (-lx * sn + lz * cs), axis * 83 + i * 11 + pt, k, 11.5, 2.2);
-                }
-                markFootprint(eWx, eWz, 19.5);
-                for (let p = 0; p < 2; p++) {
-                  const lx = 8.4 + p * 0.95, lz = 1.6 - p * 0.7;
-                  const bx = eWx + (lx * cs + lz * sn);
-                  const bz = eWz + (-lx * sn + lz * cs);
-                  const bs = this.roads.sample(bx, bz, this.tmpSample);
-                  const bsc = 0.96 + p * 0.08;
-                  this.barrelTransforms.push({ wx: bx, wy: bs.height, wz: bz, yaw: eYaw + p * 1.3, scale: bsc });
-                  this.colliders.push({
-                    kind: 'cylinder',
-                    wx: bx,
-                    wy: bs.height + 0.52 * bsc,
-                    wz: bz,
-                    yaw: 0,
-                    hx: 0.36 * bsc,
-                    hy: 0.54 * bsc,
-                    hz: 0.36 * bsc,
-                    label: 'barrel',
-                  });
-                }
-                for (let p = 0; p < 2; p++) {
-                  const lx = 8.6 + p * 1.2, lz = -1.6 - p * 0.4;
-                  const kx = eWx + (lx * cs + lz * sn);
-                  const kz = eWz + (-lx * sn + lz * cs);
-                  const ks = this.roads.sample(kx, kz, this.tmpSample);
-                  const ksc = 0.95 + p * 0.08;
-                  const kyaw = eYaw + p * 0.4;
-                  this.crateTransforms.push({ wx: kx, wy: ks.height, wz: kz, yaw: kyaw, scale: ksc });
-                  this.colliders.push({
-                    kind: 'box',
-                    wx: kx,
-                    wy: ks.height + 0.52 * ksc,
-                    wz: kz,
-                    yaw: kyaw,
-                    hx: 0.54 * ksc,
-                    hy: 0.54 * ksc,
-                    hz: 0.54 * ksc,
-                    label: 'crate',
-                  });
-                }
-              }
-            }
-          }
-
-          // Neat Highway-Aligned Ranch Fence Runs (parallel to highway verge, cleanly clear of intersections & outposts!)
-          if (hash(this.seed, axis * 41 + i, k, 741) < 0.34 * dens) {
+          // Neat Highway-Aligned Ranch Fence Runs (parallel to highway verge, cleanly clear of intersections, gas stations & outposts!)
+          if (hash(this.seed, axis * 41 + i, k, 741) < 0.36 * dens) {
             const side = hash(this.seed, axis * 43 + i, k, 742) > 0.5 ? -1 : 1;
             const fenceOff = side * (side > 0 ? 12.6 : 10.8);
             const bays = 7 + Math.floor(hash(this.seed, axis * 47 + i, k, 743) * 6);
             const startU = u + 10;
             for (let b = 0; b < bays; b++) {
               const bu = startU + b * this.fenceSpan;
+              if (!this.roads.segmentExists(axis as 0 | 1, i, bu)) break;
               const bc = this.roads.line(axis, i, bu);
               const bSlope = this.roads.line(axis, i, bu + 1) - bc;
               const bInv = 1 / Math.hypot(1, bSlope);
               const fx = axis === 0 ? bc + fenceOff * bInv : bu;
               const fz = axis === 0 ? bu : bc + fenceOff * bInv;
-              const fYaw = axis === 0 ? Math.atan(bSlope) + Math.PI / 2 : Math.atan(bSlope);
+              const fYaw = axis === 0 ? Math.atan(bSlope) + Math.PI / 2 : -Math.atan(bSlope);
               tryPlaceFenceBay(fx, fz, fYaw, 9.2, 7.5);
             }
           }
@@ -2144,8 +2748,8 @@ export class EnvironmentProps {
     const placeFarmstead = (hx: number, hz: number, yaw: number, sc: number, phase: number, cx: number, cz: number) => {
       if (nFarm >= this.farmRotors.instanceMatrix.count) return;
       const s = this.roads.sample(hx, hz, this.tmpSample);
-      if (s.asphalt < 24 || s.dirt < 18) return;
-      if (!isStructureClear(hx, hz, 140) || !isClear(hx, hz, 20)) return;
+      if (s.asphalt < 26 || s.dirt < 20) return;
+      if (!isStructureClear(hx, hz, 165) || !isClearOfBuildings(hx, hz, 18) || !isClear(hx, hz, 20)) return;
       const groundY = s.height - 0.28;
       const cs = Math.cos(yaw), sn = Math.sin(yaw);
 
@@ -2191,6 +2795,8 @@ export class EnvironmentProps {
           label: ci === 0 ? 'farm_barn' : ci === 3 ? 'farm_silo' : 'farm_part',
         });
       }
+      // Clean cleared farmyard courtyard (keeps wheat/grass/sunflowers completely off barn doorway, silo apron & barrels!)
+      markBuildingBox(hx + (0.6 * cs + 2.2 * sn) * sc, hz + (-0.6 * sn + 2.2 * cs) * sc, yaw, 10.6 * sc, 9.6 * sc);
 
       // Authentic Great Plains Windbreak Row of Lombardy Poplars (OBB + pole/tree verified!)
       const wbCount = 3 + Math.floor(hash(this.seed, cx, cz, 115) * 3); // 3..5 tall poplars
@@ -2249,6 +2855,7 @@ export class EnvironmentProps {
       }
 
       for (let p = 0; p < 3; p++) {
+        if (this.barrelTransforms.length >= maxBarrels) break;
         const lx = 5.4 + p * 0.95, lz = 5.6 - p * 0.55;
         const bx = hx + (lx * cs + lz * sn) * sc;
         const bz = hz + (-lx * sn + lz * cs) * sc;
@@ -2268,7 +2875,8 @@ export class EnvironmentProps {
         });
       }
       for (let p = 0; p < 2; p++) {
-        const lx = -6.8 - p * 1.35, lz = 3.2 + p * 0.9;
+        if (this.crateTransforms.length >= maxCrates) break;
+        const lx = -6.8 - p * 1.35, lz = 3.85 + p * 0.9;
         const kx = hx + (lx * cs + lz * sn) * sc;
         const kz = hz + (-lx * sn + lz * cs) * sc;
         const ks = this.roads.sample(kx, kz, this.tmpSample);
@@ -2295,7 +2903,7 @@ export class EnvironmentProps {
         const baseX = cx * CELL_SIZE;
         const baseZ = cz * CELL_SIZE;
         const cellRnd = hash(this.seed, cx, cz, 101);
-        if (cellRnd > 0.78 && nFarm < this.farmRotors.instanceMatrix.count) {
+        if (cellRnd > 0.76 && nFarm < this.farmRotors.instanceMatrix.count) {
           const hx = baseX + 28 + hash(this.seed, cx, cz, 102) * 72;
           const hz = baseZ + 28 + hash(this.seed, cx, cz, 103) * 72;
           const yaw = roadFacingYaw(hx, hz, hash(this.seed, cx, cz, 104));
@@ -2312,13 +2920,13 @@ export class EnvironmentProps {
         const baseX = cx * CELL_SIZE;
         const baseZ = cz * CELL_SIZE;
 
-        // Lombardy Poplar Windbreak Rows (pioppo_cipressino_3d.glb) along field borders & road edges
-        if (hash(this.seed, cx, cz, 205) < 0.36 * dens && this.poplarTransforms.length < maxPoplars) {
+        // Lombardy Poplar Windbreak Rows (lombardy_poplar.glb) along field borders & road edges
+        if (hash(this.seed, cx, cz, 205) < 0.42 * dens && this.poplarTransforms.length < maxPoplars) {
           const wx0 = baseX + 22 + hash(this.seed, cx, cz, 206) * (CELL_SIZE - 44);
           const wz0 = baseZ + 22 + hash(this.seed, cx, cz, 207) * (CELL_SIZE - 44);
           const s0 = this.roads.sample(wx0, wz0, this.tmpSample);
           const near = Math.min(s0.asphalt, s0.dirt);
-          if (near >= 11.5 && near <= 48) {
+          if (near >= 11.5 && near <= 52) {
             const alongX = hash(this.seed, cx, cz, 208) > 0.5;
             const rowCount = 3 + Math.floor(hash(this.seed, cx, cz, 209) * 3); // 3..5 tall poplars in a windbreak
             const step = 5.4 + hash(this.seed, cx, cz, 210) * 1.6;
@@ -2335,16 +2943,16 @@ export class EnvironmentProps {
         const groveSlots = Math.round(3 * dens);
         for (let t = 0; t < groveSlots; t++) {
           const rndT = hash(this.seed, cx, cz, 220 + t);
-          if (rndT > 0.54) continue;
+          if (rndT > 0.58) continue;
           const tx = baseX + 12 + hash(this.seed, cx, cz, 230 + t) * (CELL_SIZE - 24);
           const tz = baseZ + 12 + hash(this.seed, cx, cz, 240 + t) * (CELL_SIZE - 24);
           const s = this.roads.sample(tx, tz, this.tmpSample);
           const nearBorder = Math.min(s.asphalt, s.dirt);
-          if (nearBorder < 10.5 || (nearBorder > 48 && rndT > 0.22)) continue;
+          if (nearBorder < 10.5 || (nearBorder > 48 && rndT > 0.28)) continue;
 
           const isOak = hash(this.seed, cx, cz, 250 + t) > 0.44;
           const placedMain = tryPlaceOakOrMeadow(tx, tz, isOak, cx * 17 + t, cz * 13 + t, 10.5, 4.8);
-          if (placedMain && hash(this.seed, cx, cz, 255 + t) < 0.52) {
+          if (placedMain && hash(this.seed, cx, cz, 255 + t) < 0.55) {
             // Companion tree 7..11.5m away to form a natural small copse/grove
             const cAng = hash(this.seed, cx, cz, 265 + t) * Math.PI * 2;
             const cDist = 7.2 + hash(this.seed, cx, cz, 275 + t) * 4.2;
@@ -2362,7 +2970,7 @@ export class EnvironmentProps {
         }
 
         // Field-Border Ranch Fences (aligned cleanly along field perimeters, never overlapping barns/trees!)
-        if (hash(this.seed, cx, cz, 300) < 0.34 * dens) {
+        if (hash(this.seed, cx, cz, 300) < 0.32 * dens) {
           const fx = baseX + 16 + hash(this.seed, cx, cz, 301) * (CELL_SIZE - 44);
           const fz = baseZ + 16 + hash(this.seed, cx, cz, 302) * (CELL_SIZE - 44);
           const alongX = hash(this.seed, cx, cz, 303) > 0.5;
@@ -2376,7 +2984,7 @@ export class EnvironmentProps {
         }
 
         // Sculpted Round & Rectangular Hay Bales in Harvested Stubble Fields (natural pairs/triplets, ALL TANGIBLE!)
-        const baleClusters = Math.round(3 * dens);
+        const baleClusters = Math.round(3.5 * dens);
         for (let b = 0; b < baleClusters; b++) {
           const bx0 = baseX + 10 + hash(this.seed, cx, cz, 400 + b) * (CELL_SIZE - 20);
           const bz0 = baseZ + 10 + hash(this.seed, cx, cz, 420 + b) * (CELL_SIZE - 20);
@@ -2394,7 +3002,7 @@ export class EnvironmentProps {
             if (fieldAt(this.seed, bx, bz) !== 2) continue;
             const s = this.roads.sample(bx, bz, this.tmpSample);
             if (s.asphalt < 9.0 || s.dirt < 8.0) continue;
-            if (!isClearOfBuildings(bx, bz, 2.2) || !isClear(bx, bz, 1.5)) continue;
+            if (!isClearOfBuildings(bx, bz, 2.4) || !isClearOfFences(bx, bz, 2.2) || !isClear(bx, bz, 1.5)) continue;
 
             const byaw = lineAng + (hash(this.seed, cx, cz, 460 + b * 4 + g) - 0.5) * 0.5;
             if (isRound && this.roundHayTransforms.length < maxRoundHay) {
@@ -2432,14 +3040,14 @@ export class EnvironmentProps {
         }
 
         // Natural Roadside & Field-Edge Boulder Clusters (never on roads or inside structures, ALL TANGIBLE!)
-        const rockClusters = Math.round(3 * dens);
+        const rockClusters = Math.round(2.5 * dens);
         for (let k = 0; k < rockClusters; k++) {
           if (nRock >= this.boulders.instanceMatrix.count) break;
           const rx0 = baseX + hash(this.seed, cx, cz, 500 + k) * CELL_SIZE;
           const rz0 = baseZ + hash(this.seed, cx, cz, 520 + k) * CELL_SIZE;
           const s0 = this.roads.sample(rx0, rz0, this.tmpSample);
           const near = Math.min(s0.asphalt, s0.dirt);
-          if (near < 5.0 || near > 24) continue;
+          if (near < 6.0 || near > 26) continue;
           const rockN = 1 + Math.floor(hash(this.seed, cx, cz, 535 + k) * 2.4);
           for (let rg = 0; rg < rockN; rg++) {
             if (nRock >= this.boulders.instanceMatrix.count) break;
@@ -2448,7 +3056,7 @@ export class EnvironmentProps {
             const rx = rx0 + Math.cos(ang) * dist;
             const rz = rz0 + Math.sin(ang) * dist;
             const s = this.roads.sample(rx, rz, this.tmpSample);
-            if (Math.min(s.asphalt, s.dirt) < 4.5 || !isClearOfBuildings(rx, rz, 2.2) || !isClear(rx, rz, 1.4)) continue;
+            if (Math.min(s.asphalt, s.dirt) < 5.5 || !isClearOfBuildings(rx, rz, 2.5) || !isClearOfFences(rx, rz, 2.0) || !isClear(rx, rz, 1.4)) continue;
             const sc = (rg === 0 ? 0.55 : 0.34) + hash(this.seed, cx, cz, 540 + k * 4 + rg) * 0.65;
             this.dummy.position.set(rx - originX, s.height - 0.12, rz - originZ);
             this.dummy.rotation.set(
@@ -2532,7 +3140,8 @@ export class EnvironmentProps {
 
     // Spin farmstead 18-blade lattice windmill rotors dynamically with WindSystem speed (direct mat4 write, zero Euler/Quat alloc!)
     const rotorCount = this.rotorOrigins.length;
-    if (rotorCount > 0) {
+    if (rotorCount > 0 && (dt > 0 || this.rotorsDirty)) {
+      this.rotorsDirty = false;
       this.rotorAngle += dt * (0.9 + this.wind.ambientSpeed * 0.25);
       const arr = this.farmRotors.instanceMatrix.array as Float32Array;
       for (let i = 0; i < rotorCount; i++) {
@@ -2562,5 +3171,234 @@ export class EnvironmentProps {
       }
       this.farmRotors.instanceMatrix.needsUpdate = true;
     }
+  }
+
+  private sampleSignTerrainRest(
+    s: { wx: number; wy: number; wz: number; fallDirX: number; fallDirZ: number; restPitch: number; slideX: number; slideZ: number },
+  ): void {
+    const bx = s.wx + s.slideX;
+    const bz = s.wz + s.slideZ;
+    const baseY = this.roads.sample(bx, bz, this.tmpSample).height;
+    const tipY = this.roads.sample(bx + s.fallDirX * 2.4, bz + s.fallDirZ * 2.4, this.tmpSample2).height;
+    const slopeAngle = THREE.MathUtils.clamp(Math.atan2(tipY - baseY, 2.4), -0.38, 0.38);
+    s.wy = baseY - 0.1;
+    // Match exact ground slope along the fall direction so fallen signs never float on downslopes or sink into upslopes!
+    s.restPitch = THREE.MathUtils.clamp(Math.PI * 0.5 - 0.05 - slopeAngle, 1.15, 1.88);
+  }
+
+  private syncKnockedSignRecord(s: (typeof this.signInstances)[number]): void {
+    let rec = s.saved;
+    if (!rec) {
+      rec = this.knockedSigns.get(s.key) ?? null;
+      if (!rec) {
+        // Bound knockedSigns cache to 512 entries (O(1) FIFO eviction of oldest entries for infinite-session safety)
+        if (this.knockedSigns.size >= EnvironmentProps.MAX_KNOCKED_SIGNS) {
+          const oldest = this.knockedSigns.keys().next().value;
+          if (oldest !== undefined) this.knockedSigns.delete(oldest);
+        }
+        rec = {
+          fallDirX: s.fallDirX,
+          fallDirZ: s.fallDirZ,
+          pitch: s.pitch,
+          pitchVel: s.pitchVel,
+          restPitch: s.restPitch,
+          slideX: s.slideX,
+          slideZ: s.slideZ,
+          slideVx: s.slideVx,
+          slideVz: s.slideVz,
+          settled: s.settled,
+        };
+        this.knockedSigns.set(s.key, rec);
+      }
+      s.saved = rec;
+    }
+    rec.fallDirX = s.fallDirX;
+    rec.fallDirZ = s.fallDirZ;
+    rec.pitch = s.pitch;
+    rec.pitchVel = s.pitchVel;
+    rec.restPitch = s.restPitch;
+    rec.slideX = s.slideX;
+    rec.slideZ = s.slideZ;
+    rec.slideVx = s.slideVx;
+    rec.slideVz = s.slideVz;
+    rec.settled = s.settled;
+  }
+
+  private composeSignMatrix(
+    s: {
+      wx: number;
+      wy: number;
+      wz: number;
+      faceYaw: number;
+      fallDirX: number;
+      fallDirZ: number;
+      pitch: number;
+      slideX: number;
+      slideZ: number;
+    },
+    originX: number,
+    originZ: number,
+  ): THREE.Matrix4 {
+    // Rotate sign smoothly around horizontal hinge axis perpendicular to fallDir: axis = (fallDirZ, 0, -fallDirX)
+    // Right-hand rule: rotating +Y by +pitch around (dz, 0, -dx) tilts the post top directly toward +(dx, 0, dz)!
+    this.tmpAxis.set(s.fallDirZ, 0, -s.fallDirX);
+    if (this.tmpAxis.lengthSq() < 1e-4) this.tmpAxis.set(1, 0, 0);
+    else this.tmpAxis.normalize();
+    this.tmpFallQuat.setFromAxisAngle(this.tmpAxis, s.pitch);
+    this.tmpYawQuat.setFromAxisAngle(this.tmpUpAxis, s.faceYaw);
+    this.tmpSignQuat.copy(this.tmpFallQuat).multiply(this.tmpYawQuat);
+    // Lift base smoothly from embedded -0.10m upright to +0.05m above soil when flat so post & plate never z-fight or sink!
+    const liftY = 0.15 * Math.sin(Math.min(Math.PI * 0.5, s.pitch));
+    this.tmpPos3.set(s.wx + s.slideX - originX, s.wy + liftY, s.wz + s.slideZ - originZ);
+    return this.tmpMat4.compose(this.tmpPos3, this.tmpSignQuat, this.tmpScale1);
+  }
+
+  /**
+   * Detects pickup impacts against roadside signs and simulates realistic knock-down physics
+   * (toppling away from bumper, brief skid & metallic bounce, settling flush on sloped terrain).
+   */
+  updateSignImpacts(
+    dt: number,
+    truckWx: number,
+    truckWz: number,
+    truckYaw: number,
+    vx: number,
+    vz: number,
+    onSignHit?: (intensity: number) => void,
+  ): void {
+    const signs = this.signInstances;
+    if (signs.length === 0) return;
+
+    // Exact O(1) zero-allocation fast-path: if no sign is actively falling and the truck has not moved
+    // close enough to reach the nearest upright sign (by triangle inequality), skip the loop completely!
+    if (this.activeFallingSigns === 0 && this.signSafeRadius > 0) {
+      const mdx = truckWx - this.signScanX;
+      const mdz = truckWz - this.signScanZ;
+      if (mdx * mdx + mdz * mdz < this.signSafeRadius * this.signSafeRadius) return;
+    }
+
+    const speed = Math.hypot(vx, vz);
+    const cosT = Math.cos(truckYaw);
+    const sinT = Math.sin(truckYaw);
+    let diamondDirty = false;
+    let rectDirty = false;
+    let minUprightDistSq = Infinity;
+
+    for (let i = 0; i < signs.length; i++) {
+      const s = signs[i]!;
+      let justKnocked = false;
+      if (!s.knocked) {
+        const dx = s.wx - truckWx;
+        const dz = s.wz - truckWz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < minUprightDistSq) minUprightDistSq = d2;
+        if (d2 < 16.0) {
+          // Exact truck OBB check (pickup half-extents: 1.05m wide x 2.55m long + 0.16m post radius)
+          const lx = dx * cosT - dz * sinT;
+          const lz = dx * sinT + dz * cosT;
+          if (Math.abs(lx) < 1.22 && Math.abs(lz) < 2.72) {
+            s.knocked = true;
+            s.settled = false;
+            justKnocked = true;
+            this.activeFallingSigns++;
+            // Fall away along vehicle velocity (or outward from truck center if nudged very slowly)
+            let dirX = speed > 1.2 ? vx / speed : dx;
+            let dirZ = speed > 1.2 ? vz / speed : dz;
+            const dLen = Math.hypot(dirX, dirZ);
+            if (dLen > 1e-3) {
+              dirX /= dLen;
+              dirZ /= dLen;
+            } else {
+              dirX = sinT;
+              dirZ = cosT;
+            }
+            s.fallDirX = dirX;
+            s.fallDirZ = dirZ;
+            s.pitch = 0.08;
+            s.pitchVel = Math.min(11.5, 2.8 + speed * 0.46);
+            // High-speed hits also shear & skid the detached sign slightly forward along the shoulder
+            const skid = Math.max(0, speed - 5.5) * 0.34;
+            s.slideVx = dirX * Math.min(6.5, skid);
+            s.slideVz = dirZ * Math.min(6.5, skid);
+            this.sampleSignTerrainRest(s);
+            this.syncKnockedSignRecord(s);
+
+            const intensity = THREE.MathUtils.clamp(0.22 + speed / 22.0, 0.22, 0.88);
+            onSignHit?.(intensity);
+          }
+        }
+      }
+
+      if (s.knocked && !s.settled && (dt > 0 || justKnocked)) {
+        if (dt > 0) {
+          // Gravity torque accelerates toppling around the ground hinge onto the local terrain slope
+          s.pitchVel += (6.5 + 14.5 * Math.sin(s.pitch)) * dt;
+          s.pitch += s.pitchVel * dt;
+
+          // Ground-slide friction on sheared signs (re-samples terrain height & slope as sign slides!)
+          if (Math.abs(s.slideVx) > 0.02 || Math.abs(s.slideVz) > 0.02) {
+            s.slideX += s.slideVx * dt;
+            s.slideZ += s.slideVz * dt;
+            const drag = Math.exp(-dt * 4.8);
+            s.slideVx *= drag;
+            s.slideVz *= drag;
+            this.sampleSignTerrainRest(s);
+          } else {
+            s.slideVx = 0;
+            s.slideVz = 0;
+          }
+
+          if (s.pitch >= s.restPitch) {
+            s.pitch = s.restPitch;
+            if (s.pitchVel > 2.2) {
+              // One realistic small metallic rebound off the dirt shoulder
+              s.pitchVel = -s.pitchVel * 0.22;
+            } else {
+              s.pitchVel = 0;
+              if (Math.abs(s.slideVx) < 0.05 && Math.abs(s.slideVz) < 0.05) {
+                s.settled = true;
+                this.activeFallingSigns = Math.max(0, this.activeFallingSigns - 1);
+              }
+            }
+          }
+
+          // Update persisted fallen state in-place (zero allocation, survives cell rebuilds & floating-origin rebases!)
+          this.syncKnockedSignRecord(s);
+        }
+
+        const mat = this.composeSignMatrix(s, this.builtOriginX, this.builtOriginZ);
+        if (s.kind === 'rect') {
+          this.rectSignPosts.setMatrixAt(s.idx, mat);
+          this.rectSignFaces.setMatrixAt(s.idx, mat);
+          rectDirty = true;
+        } else {
+          this.diamondSignPosts.setMatrixAt(s.idx, mat);
+          this.diamondSignFaces.setMatrixAt(s.idx, mat);
+          diamondDirty = true;
+        }
+      }
+    }
+
+    if (this.activeFallingSigns === 0) {
+      this.signScanX = truckWx;
+      this.signScanZ = truckWz;
+      this.signSafeRadius = minUprightDistSq < Infinity ? Math.max(0, Math.sqrt(minUprightDistSq) - 4.5) : 1e6;
+    } else {
+      this.signSafeRadius = 0;
+    }
+
+    if (diamondDirty) {
+      this.diamondSignPosts.instanceMatrix.needsUpdate = true;
+      this.diamondSignFaces.instanceMatrix.needsUpdate = true;
+    }
+    if (rectDirty) {
+      this.rectSignPosts.instanceMatrix.needsUpdate = true;
+      this.rectSignFaces.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  /** Debug/QA helper: lists active road signs and whether they have been knocked down. */
+  public getSignStates(): readonly { wx: number; wz: number; knocked: boolean; pitch: number; kind: string }[] {
+    return this.signInstances;
   }
 }

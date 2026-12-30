@@ -51,9 +51,14 @@ function downscaleIfNeeded(
   src: HTMLImageElement | ImageBitmap | HTMLCanvasElement,
   maxSize: number,
 ): HTMLImageElement | ImageBitmap | HTMLCanvasElement {
+  const isDrawable =
+    src instanceof HTMLImageElement ||
+    src instanceof HTMLCanvasElement ||
+    (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap);
+  if (!isDrawable) return src;
   const w = (src instanceof HTMLImageElement ? src.naturalWidth : src.width) || src.width || 0;
   const h = (src instanceof HTMLImageElement ? src.naturalHeight : src.height) || src.height || 0;
-  if (w <= maxSize && h <= maxSize) return src;
+  if (w <= 0 || h <= 0 || (w <= maxSize && h <= maxSize)) return src;
   const scale = maxSize / Math.max(w, h);
   const nw = Math.max(4, Math.round(w * scale));
   const nh = Math.max(4, Math.round(h * scale));
@@ -61,7 +66,11 @@ function downscaleIfNeeded(
   c.width = nw;
   c.height = nh;
   const ctx = c.getContext('2d');
-  if (!ctx) return src;
+  if (!ctx) {
+    c.width = 0;
+    c.height = 0;
+    return src;
+  }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(src, 0, 0, nw, nh);
@@ -89,24 +98,36 @@ function seedTexture(hex: string, srgb: boolean, kind: TextureKind): THREE.Textu
 }
 
 function loadInto(tex: THREE.Texture, url: string, kind: TextureKind, track = false): void {
+  const img = new Image();
   let settled = false;
   const settle = () => {
+    img.onload = null;
+    img.onerror = null;
     if (!track || settled) return;
     settled = true;
     trackedDone++;
   };
   if (track) trackedTotal++;
-  const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
-    const finalMax = targetSizeFor(kind);
-    const readyImg = downscaleIfNeeded(img, finalMax);
-    // Dispose old immutable WebGL2 texStorage2D before changing dimensions (prevents GL_INVALID_VALUE overflow!)
-    tex.dispose();
-    tex.image = readyImg;
-    tex.anisotropy = anisoFor(kind);
-    tex.needsUpdate = true;
-    settle();
+    try {
+      const finalMax = targetSizeFor(kind);
+      const readyImg = downscaleIfNeeded(img, finalMax);
+      const prevImg = tex.image;
+      // Dispose old immutable WebGL2 texStorage2D before changing dimensions (prevents GL_INVALID_VALUE overflow!)
+      tex.dispose();
+      tex.image = readyImg;
+      tex.anisotropy = anisoFor(kind);
+      tex.needsUpdate = true;
+      if (prevImg && prevImg !== readyImg && prevImg instanceof HTMLCanvasElement) {
+        prevImg.width = 0;
+        prevImg.height = 0;
+      }
+    } catch {
+      // Keep safe seeded fallback texture silently
+    } finally {
+      settle();
+    }
   };
   img.onerror = () => {
     // Keep safe seeded fallback texture silently
@@ -123,6 +144,7 @@ let initialBudgetLocked = false;
  * (avoids synchronous 21-texture dispose/re-decode/texImage2D hitches when toggling quality!).
  */
 export function setAssetTextureBudget(maxDiffSize: number, maxDetailSize: number): void {
+  if (!Number.isFinite(maxDiffSize) || !Number.isFinite(maxDetailSize)) return;
   const nextDiff = Math.max(256, maxDiffSize);
   // Cap normal/ARM prop detail maps at 512px (saves 75% VRAM & improves GPU L2 texture cache hit rate)
   const nextDetail = Math.max(256, Math.min(512, maxDetailSize));
@@ -137,7 +159,10 @@ export function setAssetTextureBudget(maxDiffSize: number, maxDetailSize: number
 }
 
 export function setAssetAnisotropy(anisotropy: number): void {
-  currentAnisotropy = Math.max(1, anisotropy);
+  if (!Number.isFinite(anisotropy)) return;
+  const nextAniso = Math.max(1, anisotropy);
+  if (nextAniso === currentAnisotropy) return;
+  currentAnisotropy = nextAniso;
   for (const [t, kind] of ALL_TEXTURES) {
     const target = anisoFor(kind);
     // Update sampler anisotropy without setting needsUpdate=true (avoids 144MB full texImage2D re-upload hitch!)
@@ -260,8 +285,11 @@ export function getTerrainPBRArray(): TerrainPBRArray {
   const names = ['asphalt', 'mud', 'soil', 'grass'] as const;
   const loadLayer = (url: string, target: Uint8Array, tex: THREE.DataArrayTexture, layer: number) => {
     trackedTotal++;
+    const img = new Image();
     let settled = false;
     const settle = () => {
+      img.onload = null;
+      img.onerror = null;
       if (settled) return;
       settled = true;
       trackedDone++;
@@ -272,16 +300,20 @@ export function getTerrainPBRArray(): TerrainPBRArray {
         scratch.height = 0;
       }
     };
-    const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      if (ctx && scratch.width === DIM) {
-        ctx.drawImage(img, 0, 0, DIM, DIM);
-        const px = ctx.getImageData(0, 0, DIM, DIM).data;
-        target.set(px, layer * stride);
-        scheduleArrayUpload(tex);
+      try {
+        if (ctx && scratch.width === DIM) {
+          ctx.drawImage(img, 0, 0, DIM, DIM);
+          const px = ctx.getImageData(0, 0, DIM, DIM).data;
+          target.set(px, layer * stride);
+          scheduleArrayUpload(tex);
+        }
+      } catch {
+        // Retain seeded default terrain layer on decode/canvas error
+      } finally {
+        settle();
       }
-      settle();
     };
     img.onerror = settle;
     img.src = url;
@@ -298,11 +330,23 @@ export function getTerrainPBRArray(): TerrainPBRArray {
   return cachedTerrainArray;
 }
 
-function registerGLTFTexture(tex: THREE.Texture | null | undefined, kind: TextureKind): void {
-  if (!tex || ALL_TEXTURES.has(tex)) return;
+function registerGLTFTexture(
+  tex: THREE.Texture | null | undefined,
+  kind: TextureKind,
+  downscaleCache?: Map<string, HTMLCanvasElement>,
+  imageIds?: WeakMap<object, number>,
+  nextIdRef?: { value: number },
+  replacedBitmaps?: Set<ImageBitmap>,
+  retainedImages?: Set<unknown>,
+): void {
+  if (!tex) return;
+  if (ALL_TEXTURES.has(tex)) {
+    if (retainedImages && tex.image) retainedImages.add(tex.image);
+    return;
+  }
   tex.anisotropy = anisoFor(kind);
   // Ensure mipmapped trilinear filtering on GLB textures for crisp distant props & GPU L2 cache efficiency
-  if (!tex.generateMipmaps && tex.minFilter === THREE.LinearFilter) {
+  if (tex.minFilter === THREE.LinearFilter || tex.minFilter === THREE.LinearMipmapNearestFilter) {
     tex.generateMipmaps = true;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
   }
@@ -310,15 +354,36 @@ function registerGLTFTexture(tex: THREE.Texture | null | undefined, kind: Textur
   const desired = targetSizeFor(kind);
   if (tex.image) {
     const prevImg = tex.image as HTMLImageElement | ImageBitmap | HTMLCanvasElement;
-    const scaled = downscaleIfNeeded(prevImg, desired);
+    let scaled: HTMLImageElement | ImageBitmap | HTMLCanvasElement = prevImg;
+    if (downscaleCache && imageIds && nextIdRef && typeof prevImg === 'object') {
+      let id = imageIds.get(prevImg);
+      if (id === undefined) {
+        id = nextIdRef.value++;
+        imageIds.set(prevImg, id);
+      }
+      const key = `${id}_${desired}`;
+      const cached = downscaleCache.get(key);
+      if (cached) {
+        scaled = cached;
+      } else {
+        scaled = downscaleIfNeeded(prevImg, desired);
+        if (scaled !== prevImg && scaled instanceof HTMLCanvasElement) {
+          downscaleCache.set(key, scaled);
+        }
+      }
+    } else {
+      scaled = downscaleIfNeeded(prevImg, desired);
+    }
     if (scaled !== prevImg) {
       tex.dispose();
       tex.image = scaled;
       tex.needsUpdate = true;
-      // Immediately release decoded ImageBitmap GPU/CPU backing store when downscaled
       if (typeof ImageBitmap !== 'undefined' && prevImg instanceof ImageBitmap) {
-        prevImg.close();
+        if (replacedBitmaps) replacedBitmaps.add(prevImg);
+        else prevImg.close();
       }
+    } else if (retainedImages) {
+      retainedImages.add(prevImg);
     }
   }
 }
@@ -328,43 +393,127 @@ export function loadGLTFModel(url: string): Promise<GLTF | null> {
   if (!promise) {
     trackedTotal++;
     promise = new Promise((resolve) => {
-      gltfLoader.load(
-        url,
-        (gltf) => {
-          gltf.scene.traverse((obj) => {
-            if ((obj as THREE.Mesh).isMesh) {
-              const mesh = obj as THREE.Mesh;
-              mesh.castShadow = true;
-              mesh.receiveShadow = true;
-              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-              for (const m of mats) {
-                // Prevent KHR_materials_transmission from triggering Three.js's hidden 2x full-scene transmissionRenderTarget pass!
-                const pm = m as THREE.MeshPhysicalMaterial;
-                if (pm.isMeshPhysicalMaterial && pm.transmission > 0) {
-                  pm.transmission = 0;
-                  pm.transparent = true;
-                  pm.opacity = Math.max(0.62, pm.opacity || 0.72);
-                  pm.depthWrite = false;
-                }
-                const sm = m as THREE.MeshStandardMaterial;
-                registerGLTFTexture(sm.map, 'diff');
-                registerGLTFTexture(sm.normalMap, 'detail');
-                registerGLTFTexture(sm.roughnessMap, 'detail');
-                registerGLTFTexture(sm.metalnessMap, 'detail');
-                registerGLTFTexture(sm.aoMap, 'detail');
-                registerGLTFTexture(sm.emissiveMap, 'diff');
+      let settled = false;
+      const settle = (result: GLTF | null) => {
+        if (settled) return;
+        settled = true;
+        trackedDone++;
+        resolve(result);
+      };
+      try {
+        gltfLoader.load(
+          url,
+          (gltf) => {
+            try {
+              const downscaleCache = new Map<string, HTMLCanvasElement>();
+              const imageIds = new WeakMap<object, number>();
+              const nextIdRef = { value: 1 };
+              const replacedBitmaps = new Set<ImageBitmap>();
+              const retainedImages = new Set<unknown>();
+              const visitedMats = new Set<THREE.Material>();
+              const lightsToRemove: THREE.Light[] = [];
+
+              const scenesToScan = gltf.scenes && gltf.scenes.length > 0 ? gltf.scenes : [gltf.scene];
+              for (let si = 0; si < scenesToScan.length; si++) {
+                const root = scenesToScan[si];
+                if (!root) continue;
+                root.traverse((obj) => {
+                  if ((obj as THREE.Light).isLight) {
+                    lightsToRemove.push(obj as THREE.Light);
+                    return;
+                  }
+                  if ((obj as THREE.Mesh).isMesh) {
+                    const mesh = obj as THREE.Mesh;
+                    mesh.castShadow = true;
+                    mesh.receiveShadow = true;
+                    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+                    for (const m of mats) {
+                      if (!m || visitedMats.has(m)) continue;
+                      visitedMats.add(m);
+                      // Prevent KHR_materials_transmission from triggering Three.js's hidden 2x full-scene transmissionRenderTarget pass!
+                      const pm = m as THREE.MeshPhysicalMaterial;
+                      if (
+                        pm.isMeshPhysicalMaterial &&
+                        (pm.transmission > 0 || pm.transmissionMap || pm.thickness > 0 || pm.thicknessMap || pm.dispersion > 0)
+                      ) {
+                        const prevTrans = pm.transmission;
+                        pm.transmission = 0;
+                        pm.thickness = 0;
+                        pm.dispersion = 0;
+                        if (pm.transmissionMap) {
+                          if (typeof ImageBitmap !== 'undefined' && pm.transmissionMap.image instanceof ImageBitmap) {
+                            replacedBitmaps.add(pm.transmissionMap.image);
+                          }
+                          pm.transmissionMap.dispose();
+                          pm.transmissionMap = null;
+                        }
+                        if (pm.thicknessMap) {
+                          if (typeof ImageBitmap !== 'undefined' && pm.thicknessMap.image instanceof ImageBitmap) {
+                            replacedBitmaps.add(pm.thicknessMap.image);
+                          }
+                          pm.thicknessMap.dispose();
+                          pm.thicknessMap = null;
+                        }
+                        if (prevTrans > 0) {
+                          const hasBlendAlpha = pm.transparent && pm.opacity > 0.05 && pm.opacity < 0.98;
+                          pm.transparent = true;
+                          // Preserve intentional BLEND glass alpha (e.g. storefront 0.34, tractor cab 0.46, tinted car 0.76)
+                          pm.opacity = hasBlendAlpha
+                            ? Math.max(0.32, pm.opacity)
+                            : Math.max(0.38, Math.min(0.75, 1 - prevTrans * 0.55));
+                          pm.depthWrite = false;
+                        }
+                        pm.needsUpdate = true;
+                      }
+                      const sm = m as THREE.MeshStandardMaterial;
+                      registerGLTFTexture(sm.map, 'diff', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                      registerGLTFTexture(sm.normalMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                      registerGLTFTexture(sm.roughnessMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                      registerGLTFTexture(sm.metalnessMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                      registerGLTFTexture(sm.aoMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                      registerGLTFTexture(sm.bumpMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                      registerGLTFTexture(sm.alphaMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                      registerGLTFTexture(sm.emissiveMap, 'diff', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                      if (pm.isMeshPhysicalMaterial) {
+                        registerGLTFTexture(pm.clearcoatMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                        registerGLTFTexture(pm.clearcoatRoughnessMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                        registerGLTFTexture(pm.clearcoatNormalMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                        registerGLTFTexture(pm.specularColorMap, 'diff', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                        registerGLTFTexture(pm.specularIntensityMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                        registerGLTFTexture(pm.sheenColorMap, 'diff', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                        registerGLTFTexture(pm.sheenRoughnessMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                        registerGLTFTexture(pm.iridescenceMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                        registerGLTFTexture(pm.iridescenceThicknessMap, 'detail', downscaleCache, imageIds, nextIdRef, replacedBitmaps, retainedImages);
+                      }
+                    }
+                  }
+                });
               }
+
+              // Strip unused KHR_lights_punctual lights embedded in GLBs so they never inflate WebGL shader light counts
+              for (let i = 0; i < lightsToRemove.length; i++) {
+                const light = lightsToRemove[i]!;
+                light.dispose?.();
+                light.removeFromParent();
+              }
+              // Safely close replaced ImageBitmaps only after all textures in this GLB finished downscaling
+              for (const bmp of replacedBitmaps) {
+                if (!retainedImages.has(bmp)) bmp.close();
+              }
+
+              settle(gltf);
+            } catch {
+              settle(null);
             }
-          });
-          trackedDone++;
-          resolve(gltf);
-        },
-        undefined,
-        () => {
-          trackedDone++;
-          resolve(null);
-        },
-      );
+          },
+          undefined,
+          () => {
+            settle(null);
+          },
+        );
+      } catch {
+        settle(null);
+      }
     });
     GLTF_CACHE.set(url, promise);
   }

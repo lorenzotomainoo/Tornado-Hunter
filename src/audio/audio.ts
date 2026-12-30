@@ -1,9 +1,12 @@
 import { settings } from '../core/settings';
 
 const BASE = import.meta.env.BASE_URL;
-const STORM_AUDIO_URL = `${BASE}assets/audio/suono_tempesta.mp3`;
-const WIND_AUDIO_URL = `${BASE}assets/audio/suono_vento.ogg`;
-const CAR_AUDIO_URL = `${BASE}assets/audio/suono_macchina.mp3`;
+const STORM_AUDIO_URL = `${BASE}assets/audio/ambient/storm.mp3`;
+const WIND_AUDIO_URL = `${BASE}assets/audio/ambient/wind.ogg`;
+const CAR_AUDIO_URL = `${BASE}assets/audio/vehicle/engine.mp3`;
+const CLICK_AUDIO_URL = `${BASE}assets/audio/ui/click.wav`;
+const SIGN_HIT_AUDIO_URL = `${BASE}assets/audio/impact/sign_hit.mp3`;
+const VEHICLE_CRASH_AUDIO_URL = `${BASE}assets/audio/impact/vehicle_crash.mp3`;
 const AUDIO_PARAM_INTERVAL = 0.033; // 30 Hz smooth continuous updates for crisp gear-shift response
 const HAIL_BURST_COOLDOWN = 0.045; // cap transient hail bursts (~22/s max) to keep Web Audio graph lightweight
 
@@ -12,6 +15,7 @@ let shared:
       ctx: AudioContext;
       out: GainNode;
       ambientOut: GainNode;
+      uiOut: GainNode;
       tape: MediaStreamAudioDestinationNode;
       analyser?: AnalyserNode;
       analyserBuf?: Float32Array<ArrayBuffer>;
@@ -20,8 +24,14 @@ let shared:
 let stormRawPromise: Promise<ArrayBuffer | null> | null = null;
 let windRawPromise: Promise<ArrayBuffer | null> | null = null;
 let carRawPromise: Promise<ArrayBuffer | null> | null = null;
+let clickRawPromise: Promise<ArrayBuffer | null> | null = null;
+let clickDecodePromise: Promise<AudioBuffer | null> | null = null;
+let signHitRawPromise: Promise<ArrayBuffer | null> | null = null;
+let vehicleCrashRawPromise: Promise<ArrayBuffer | null> | null = null;
 let stormDecodedBuffer: AudioBuffer | null = null;
 let windDecodedBuffer: AudioBuffer | null = null;
+let signHitBuffer: AudioBuffer | null = null;
+let vehicleCrashBuffer: AudioBuffer | null = null;
 let carAssets: {
   lowLoop: AudioBuffer;
   lowRefHz: number;
@@ -32,7 +42,19 @@ let carAssets: {
   shiftRefHz: number;
 } | null = null;
 let shutterBuffer: AudioBuffer | null = null;
+let uiClickBuffer: AudioBuffer | null = null;
+let impactNoiseBuffer: AudioBuffer | null = null;
 let unlockHooksBound = false;
+let suspendedByHidden = false;
+let globalUiClickBound = false;
+let lastUiClickMs = 0;
+let lastImpactMs = 0;
+let lastImpactStrength = 0;
+let uiClickCount = 0;
+let impactCount = 0;
+let lastImpactMaterial: ImpactMaterial | null = null;
+
+export type ImpactMaterial = 'vehicle' | 'sign' | 'structure' | 'wood' | 'metal' | 'soft';
 
 export function isAudioReady(): boolean {
   return !!shared && shared.ctx.state === 'running';
@@ -44,8 +66,24 @@ export function resumeAudio(): void {
   }
 }
 
-export function getAudioOutputRms(): { state: string; outGain: number; rms: number } {
-  if (!shared) return { state: 'uninitialized', outGain: 0, rms: 0 };
+export function getAudioOutputRms(): {
+  state: string;
+  outGain: number;
+  rms: number;
+  uiClickCount: number;
+  impactCount: number;
+  lastImpactMaterial: ImpactMaterial | null;
+} {
+  if (!shared) {
+    return {
+      state: 'uninitialized',
+      outGain: 0,
+      rms: 0,
+      uiClickCount,
+      impactCount,
+      lastImpactMaterial,
+    };
+  }
   if (!shared.analyser) {
     const an = shared.ctx.createAnalyser();
     an.fftSize = 512;
@@ -59,30 +97,58 @@ export function getAudioOutputRms(): { state: string; outGain: number; rms: numb
   for (let i = 0; i < buf.length; i++) sum += buf[i]! * buf[i]!;
   return {
     state: shared.ctx.state,
-    outGain: Number(shared.out.gain.value.toFixed(3)),
+    outGain: Number(shared.out.gain.value.toFixed(4)),
     rms: Number(Math.sqrt(sum / buf.length).toFixed(5)),
+    uiClickCount,
+    impactCount,
+    lastImpactMaterial,
   };
+}
+
+function uiGainForVolume(vol: number): number {
+  const v = Math.max(0, Math.min(1, vol));
+  return v <= 0.001 ? 0 : Math.pow(v, 1.55) * 0.85;
 }
 
 export function audio() {
   if (!shared) {
-    const ctx = new AudioContext();
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx();
     const out = ctx.createGain();
-    out.gain.value = settings.volume;
+    out.gain.value = settings.volume * settings.volume;
     const ambientOut = ctx.createGain();
-    ambientOut.gain.value = settings.ambientVolume;
+    ambientOut.gain.value = settings.ambientVolume * settings.ambientVolume;
     ambientOut.connect(out);
+    const uiOut = ctx.createGain();
+    uiOut.gain.value = uiGainForVolume(settings.volume);
+    uiOut.connect(ctx.destination);
     const tape = ctx.createMediaStreamDestination();
     out.connect(ctx.destination);
     out.connect(tape);
-    shared = { ctx, out, ambientOut, tape };
+    shared = { ctx, out, ambientOut, uiOut, tape };
 
     if (!unlockHooksBound) {
       unlockHooksBound = true;
-      const unlock = () => resumeAudio();
+      const unlock = () => {
+        if (!document.hidden) resumeAudio();
+      };
       addEventListener('pointerdown', unlock, { passive: true });
       addEventListener('keydown', unlock, { passive: true });
       addEventListener('touchstart', unlock, { passive: true });
+      document.addEventListener('visibilitychange', () => {
+        if (!shared) return;
+        if (document.hidden) {
+          if (shared.ctx.state === 'running') {
+            suspendedByHidden = true;
+            void shared.ctx.suspend().catch(() => {});
+          }
+        } else if (suspendedByHidden) {
+          suspendedByHidden = false;
+          resumeAudio();
+        }
+      });
     }
   }
   return shared;
@@ -105,7 +171,61 @@ export function preloadStormAudio(): Promise<unknown> {
       .then((res) => (res.ok ? res.arrayBuffer() : null))
       .catch(() => null);
   }
-  return Promise.all([stormRawPromise, windRawPromise, carRawPromise]);
+  if (!uiClickBuffer && !clickRawPromise) {
+    clickRawPromise = fetch(CLICK_AUDIO_URL)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .catch(() => null);
+  }
+  if (!signHitBuffer && !signHitRawPromise) {
+    signHitRawPromise = fetch(SIGN_HIT_AUDIO_URL)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .catch(() => null);
+  }
+  if (!vehicleCrashBuffer && !vehicleCrashRawPromise) {
+    vehicleCrashRawPromise = fetch(VEHICLE_CRASH_AUDIO_URL)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .catch(() => null);
+  }
+  return Promise.all([
+    stormRawPromise,
+    windRawPromise,
+    carRawPromise,
+    clickRawPromise,
+    signHitRawPromise,
+    vehicleCrashRawPromise,
+  ]);
+}
+
+/** Strips MP3 encoder padding / leading dead silence so recorded impact SFX hit with 0 ms latency. */
+function trimLeadingSilence(ctx: AudioContext, src: AudioBuffer, threshold = 0.012): AudioBuffer {
+  const chCount = src.numberOfChannels;
+  const len = src.length;
+  const sr = src.sampleRate;
+  let start = 0;
+  for (let i = 0; i < len; i++) {
+    let peak = 0;
+    for (let c = 0; c < chCount; c++) {
+      const a = Math.abs(src.getChannelData(c)[i]!);
+      if (a > peak) peak = a;
+    }
+    if (peak >= threshold) {
+      start = Math.max(0, i - Math.floor(sr * 0.002));
+      break;
+    }
+  }
+  if (start <= 16 || len - start < Math.floor(sr * 0.04)) return src;
+  const outLen = len - start;
+  const out = ctx.createBuffer(chCount, outLen, sr);
+  const fadeIn = Math.min(Math.floor(sr * 0.003), outLen);
+  for (let c = 0; c < chCount; c++) {
+    const inp = src.getChannelData(c);
+    const dst = out.getChannelData(c);
+    for (let i = 0; i < outLen; i++) {
+      const env = i < fadeIn ? i / fadeIn : 1;
+      dst[i] = inp[start + i]! * env;
+    }
+  }
+  return out;
 }
 
 /** 4-point Catmull-Rom sample interpolation for click-free pitch-flattening resampling. */
@@ -265,7 +385,7 @@ function buildPhaseLockedEngineLoop(
   return loopBuf;
 }
 
-/** Extracts the real mechanical gear-shift drop transient from SUONO_MACCHINA.mp3 (t = 0.96..1.25s). */
+/** Extracts the real mechanical gear-shift drop transient from audio/vehicle/engine.mp3 (t = 0.96..1.25s). */
 function buildGearShiftClip(ctx: AudioContext, src: AudioBuffer, startSec: number, endSec: number, targetRms = 0.22): AudioBuffer {
   const sr = src.sampleRate;
   const chCount = src.numberOfChannels;
@@ -294,7 +414,7 @@ function buildGearShiftClip(ctx: AudioContext, src: AudioBuffer, startSec: numbe
   return out;
 }
 
-/** Builds all engine loop & shift buffers from the decoded SUONO_MACCHINA.mp3 recording. */
+/** Builds all engine loop & shift buffers from the decoded audio/vehicle/engine.mp3 recording. */
 function buildCarEngineAssets(ctx: AudioContext, decoded: AudioBuffer) {
   const dur = decoded.duration;
   // Lower-register steady segment (t = 1.20..1.73s, pitch 51.8 -> 55.3 Hz flattened & RMS-leveled to 53.5 Hz)
@@ -434,6 +554,7 @@ function buildSeamlessLoop(
 
 /** Crisp, unmistakable DSLR mechanical mirror-slap & dual-curtain shutter click! */
 export function playShutterSound(): void {
+  if (settings.volume <= 0.001) return;
   try {
     const { ctx, out } = audio();
     if (ctx.state !== 'running') {
@@ -482,6 +603,313 @@ export function playShutterSound(): void {
   }
 }
 
+/**
+ * Plays the real recorded audio/ui/click.wav for every button/control across menus, settings & gallery.
+ * Connected directly to Volume generale via `uiOut` so pause-muting engine/wind never silences UI clicks.
+ */
+function ensureClickBufferDecoded(ctx: AudioContext): Promise<AudioBuffer | null> {
+  if (uiClickBuffer) return Promise.resolve(uiClickBuffer);
+  if (clickDecodePromise) return clickDecodePromise;
+  if (!clickRawPromise) {
+    clickRawPromise = fetch(CLICK_AUDIO_URL)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .catch(() => null);
+  }
+  clickDecodePromise = clickRawPromise
+    .then((raw) => (raw ? ctx.decodeAudioData(raw.slice(0)) : null))
+    .then((decoded) => {
+      if (decoded) {
+        uiClickBuffer = decoded;
+        clickRawPromise = null;
+      }
+      clickDecodePromise = null;
+      return uiClickBuffer;
+    })
+    .catch(() => {
+      clickDecodePromise = null;
+      return null;
+    });
+  return clickDecodePromise;
+}
+
+export function playUiClick(kind: 'tap' | 'toggle' | 'back' = 'tap'): void {
+  const nowMs = performance.now();
+  if (nowMs - lastUiClickMs < 42) return;
+  lastUiClickMs = nowMs;
+
+  try {
+    const { ctx, uiOut } = audio();
+    if (ctx.state !== 'running') void ctx.resume().catch(() => {});
+    const targetUiGain = uiGainForVolume(settings.volume);
+    uiOut.gain.setTargetAtTime(targetUiGain, ctx.currentTime, 0.015);
+    if (targetUiGain <= 0.0001) return;
+
+    const trigger = (buf: AudioBuffer) => {
+      if (uiGainForVolume(settings.volume) <= 0.0001) return;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = kind === 'back' ? 0.94 : kind === 'toggle' ? 1.05 : 1.0;
+      const g = ctx.createGain();
+      g.gain.value = 1.0;
+      src.connect(g).connect(uiOut);
+      src.onended = () => {
+        src.disconnect();
+        g.disconnect();
+      };
+      src.start(ctx.currentTime);
+      uiClickCount++;
+    };
+
+    if (uiClickBuffer) {
+      trigger(uiClickBuffer);
+    } else {
+      void ensureClickBufferDecoded(ctx).then((buf) => {
+        if (buf) trigger(buf);
+      });
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Installs a single lightweight document-level listener so EVERY button, tab, toggle, dropdown,
+ * gallery item, and control across the entire website plays a crisp tactile click sound.
+ */
+export function installGlobalUiClickAudio(): void {
+  if (globalUiClickBound) return;
+  globalUiClickBound = true;
+
+  const CLICK_SELECTOR =
+    'button, [role="button"], a[href], select, input[type="checkbox"], input[type="radio"], input[type="range"], #gallery article img, #lightbox';
+
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const target = e.target as Element | null;
+      if (!target) return;
+      const el = target.closest(CLICK_SELECTOR) as HTMLElement | null;
+      if (!el) return;
+      if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') return;
+      // Avoid stacking a UI tap click on top of the mobile shutter/record capture button
+      if (el.classList.contains('tc-capture')) return;
+      const isBack =
+        el.classList.contains('back') ||
+        el.classList.contains('close') ||
+        el.classList.contains('tc-close') ||
+        el.classList.contains('lightbox-close') ||
+        /indietro|back|chiudi|close|^[×✕←]$/.test((el.textContent ?? '').trim().toLowerCase());
+      const isToggle =
+        el.tagName === 'SELECT' ||
+        (el.tagName === 'INPUT' && ((el as HTMLInputElement).type === 'checkbox' || (el as HTMLInputElement).type === 'radio'));
+      playUiClick(isBack ? 'back' : isToggle ? 'toggle' : 'tap');
+    },
+    { capture: true, passive: true },
+  );
+
+  document.addEventListener(
+    'change',
+    (e) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.tagName === 'SELECT') playUiClick('toggle');
+    },
+    { capture: true, passive: true },
+  );
+}
+
+/**
+ * Realistic physically scaled collision / impact sound for hitting vehicles, structures,
+ * trees, poles, fences, signs, barrels, rocks & hay bales.
+ * Routed into Master `out` bus (respects Volume generale & records onto camcorder tape!).
+ */
+export function playImpact(intensity: number, material: ImpactMaterial = 'structure'): void {
+  const str = Math.max(0, Math.min(1, intensity));
+  if (str < 0.08) return;
+
+  const nowMs = performance.now();
+  // Cooldown prevents wall-scrape machine-gunning while allowing a significantly harder hit to break through
+  if (nowMs - lastImpactMs < 115 && str < lastImpactStrength * 1.35) return;
+  lastImpactMs = nowMs;
+  lastImpactStrength = str;
+
+  try {
+    if (settings.volume <= 0.001 || !isAudioReady()) return;
+    const { ctx, out } = audio();
+
+    if (!impactNoiseBuffer) {
+      const sr = ctx.sampleRate;
+      const len = Math.floor(sr * 0.45);
+      const buf = ctx.createBuffer(1, len, sr);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      impactNoiseBuffer = buf;
+    }
+
+    const t = ctx.currentTime;
+
+    // Play real recorded audio clips for road signs (sign_hit.mp3) and vehicle crashes (vehicle_crash.mp3)!
+    const recordedBuf =
+      material === 'sign' ? signHitBuffer : material === 'vehicle' ? vehicleCrashBuffer : null;
+    if (recordedBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = recordedBuf;
+      // Subtle organic pitch variation + intensity-scaled loudness so light bumps & heavy hits feel distinct
+      const jitter = 0.94 + Math.random() * 0.12;
+      src.playbackRate.value = (material === 'sign' ? 0.96 + str * 0.12 : 0.92 + str * 0.14) * jitter;
+      const g = ctx.createGain();
+      g.gain.value = material === 'sign' ? 0.42 + str * 0.52 : 0.38 + str * 0.68;
+      src.connect(g).connect(out);
+      src.onended = () => {
+        src.disconnect();
+        g.disconnect();
+      };
+      src.start(t);
+      impactCount++;
+      lastImpactMaterial = material;
+      return;
+    }
+
+    const masterAmp = (0.24 + str * 0.62) * (material === 'soft' ? 0.68 : 1.0);
+    const bus = ctx.createGain();
+    bus.gain.value = masterAmp;
+    bus.connect(out);
+
+    let pendingNodes = 0;
+    const doneNode = () => {
+      if (--pendingNodes <= 0) {
+        try { bus.disconnect(); } catch { /* ignore */ }
+      }
+    };
+
+    // 1. Heavy 1.8-ton chassis low-end thud (gives immediate physical weight to every impact)
+    const thudOsc = ctx.createOscillator();
+    thudOsc.type = material === 'metal' ? 'triangle' : 'sine';
+    const baseHz = material === 'soft' ? 76 : material === 'wood' ? 92 : material === 'metal' ? 118 : 104;
+    const endHz = material === 'soft' ? 28 : 34;
+    const thudDur = 0.13 + str * 0.15;
+    thudOsc.frequency.setValueAtTime(baseHz + str * 28, t);
+    thudOsc.frequency.exponentialRampToValueAtTime(endHz, t + thudDur);
+    const thudGain = ctx.createGain();
+    thudGain.gain.setValueAtTime(0.001, t);
+    thudGain.gain.linearRampToValueAtTime(0.85, t + 0.005);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, t + thudDur);
+    thudOsc.connect(thudGain).connect(bus);
+    pendingNodes++;
+    thudOsc.onended = () => {
+      thudOsc.disconnect();
+      thudGain.disconnect();
+      doneNode();
+    };
+    thudOsc.start(t);
+    thudOsc.stop(t + thudDur + 0.015);
+
+    // 2. Material-specific body crunch / wood crack / concrete slam / metal clang
+    const crunchSrc = ctx.createBufferSource();
+    crunchSrc.buffer = impactNoiseBuffer;
+    const crunchFilter = ctx.createBiquadFilter();
+    const crunchGain = ctx.createGain();
+    const crunchDur = (material === 'vehicle' ? 0.24 : material === 'soft' ? 0.12 : 0.19) + str * 0.16;
+
+    if (material === 'vehicle') {
+      crunchFilter.type = 'bandpass';
+      crunchFilter.frequency.setValueAtTime(760 + str * 420, t);
+      crunchFilter.frequency.exponentialRampToValueAtTime(240, t + crunchDur);
+      crunchFilter.Q.value = 1.1;
+    } else if (material === 'metal') {
+      crunchFilter.type = 'bandpass';
+      crunchFilter.frequency.setValueAtTime(1480 + str * 520, t);
+      crunchFilter.frequency.exponentialRampToValueAtTime(520, t + crunchDur);
+      crunchFilter.Q.value = 2.1;
+    } else if (material === 'wood') {
+      crunchFilter.type = 'bandpass';
+      crunchFilter.frequency.setValueAtTime(420 + str * 260, t);
+      crunchFilter.frequency.exponentialRampToValueAtTime(160, t + crunchDur);
+      crunchFilter.Q.value = 1.6;
+    } else if (material === 'soft') {
+      crunchFilter.type = 'lowpass';
+      crunchFilter.frequency.setValueAtTime(290 + str * 140, t);
+      crunchFilter.Q.value = 0.7;
+    } else {
+      // Concrete / building / boulder heavy dry structural crunch
+      crunchFilter.type = 'lowpass';
+      crunchFilter.frequency.setValueAtTime(620 + str * 580, t);
+      crunchFilter.frequency.exponentialRampToValueAtTime(175, t + crunchDur);
+      crunchFilter.Q.value = 0.9;
+    }
+
+    crunchGain.gain.setValueAtTime(0.001, t);
+    crunchGain.gain.linearRampToValueAtTime(material === 'vehicle' ? 0.95 : 0.78, t + 0.006);
+    crunchGain.gain.exponentialRampToValueAtTime(0.001, t + crunchDur);
+    crunchSrc.connect(crunchFilter).connect(crunchGain).connect(bus);
+    pendingNodes++;
+    crunchSrc.onended = () => {
+      crunchSrc.disconnect();
+      crunchFilter.disconnect();
+      crunchGain.disconnect();
+      doneNode();
+    };
+    crunchSrc.start(t);
+    crunchSrc.stop(t + crunchDur + 0.015);
+
+    // 3. Metallic fender ring (vehicles & metal poles/signs/barrels/pumps)
+    if (material === 'vehicle' || material === 'metal') {
+      const ringDur = 0.14 + str * 0.16;
+      const freqs = material === 'metal' ? [560, 915] : [385, 645];
+      for (let i = 0; i < freqs.length; i++) {
+        const ro = ctx.createOscillator();
+        ro.type = 'triangle';
+        ro.frequency.setValueAtTime(freqs[i]! * (0.95 + Math.random() * 0.10), t);
+        ro.frequency.exponentialRampToValueAtTime(freqs[i]! * 0.78, t + ringDur);
+        const rg = ctx.createGain();
+        rg.gain.setValueAtTime(0.001, t);
+        rg.gain.linearRampToValueAtTime(material === 'metal' ? 0.34 : 0.22, t + 0.004);
+        rg.gain.exponentialRampToValueAtTime(0.001, t + ringDur);
+        ro.connect(rg).connect(bus);
+        pendingNodes++;
+        ro.onended = () => {
+          ro.disconnect();
+          rg.disconnect();
+          doneNode();
+        };
+        ro.start(t);
+        ro.stop(t + ringDur + 0.015);
+      }
+    }
+
+    // 4. Crisp high-frequency debris/scrape scatter on medium & heavy collisions
+    if (str > 0.28 && material !== 'soft') {
+      const debSrc = ctx.createBufferSource();
+      debSrc.buffer = impactNoiseBuffer;
+      const debFilter = ctx.createBiquadFilter();
+      debFilter.type = 'bandpass';
+      debFilter.frequency.value = material === 'vehicle' ? 2850 : 1950;
+      debFilter.Q.value = 1.2;
+      const debDur = 0.08 + str * 0.16;
+      const debGain = ctx.createGain();
+      debGain.gain.setValueAtTime(0.001, t + 0.008);
+      debGain.gain.linearRampToValueAtTime((str - 0.2) * 0.48, t + 0.018);
+      debGain.gain.exponentialRampToValueAtTime(0.001, t + debDur);
+      debSrc.connect(debFilter).connect(debGain).connect(bus);
+      pendingNodes++;
+      debSrc.onended = () => {
+        debSrc.disconnect();
+        debFilter.disconnect();
+        debGain.disconnect();
+        doneNode();
+      };
+      debSrc.start(t + 0.008, Math.random() * 0.12);
+      debSrc.stop(t + debDur + 0.02);
+    }
+
+    impactCount++;
+    lastImpactMaterial = material;
+  } catch {
+    /* ignore */
+  }
+}
+
 export interface Scene {
   paused: boolean;
   speed: number;
@@ -493,11 +921,11 @@ export interface Scene {
   hail: number;
   storm: number;
   cover?: number;
-  twister: null | { distance: number; pan: number };
+  twister: null | { distance: number; pan: number; kind?: string };
 }
 
 export function createSound() {
-  const { ctx, out, ambientOut } = audio();
+  const { ctx, out, ambientOut, uiOut } = audio();
   if (ctx.state !== 'running') {
     void ctx.resume().catch(() => {});
   }
@@ -518,7 +946,7 @@ export function createSound() {
   // Ambient tornado sub-bass rumble -> ambientOut bus
   const rumble = layer('lowpass', 90, undefined, ambientOut);
 
-  // Real recorded pickup engine (from SUONO_MACCHINA.mp3) routed into general `out` bus:
+  // Real recorded pickup engine (from audio/vehicle/engine.mp3) routed into general `out` bus:
   // 3 mutually incommensurate pitch-flattened & RMS-leveled loops -> 100% steady at top speed with ZERO loop pulse!
   const engineFilter = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 1300, Q: 0.85 });
   const engineMasterGain = new GainNode(ctx, { gain: 0 });
@@ -565,13 +993,13 @@ export function createSound() {
   };
 
   const triggerGearShiftSound = (shiftHz: number, cab: boolean) => {
-    if (!carAssets) return;
+    if (!carAssets || ctx.state !== 'running' || settings.volume <= 0.001) return;
     const t = ctx.currentTime;
     const src = ctx.createBufferSource();
     src.buffer = carAssets.shiftClip;
     src.playbackRate.value = Math.max(0.55, Math.min(2.1, shiftHz / carAssets.shiftRefHz));
     const filt = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: cab ? 1050 : 2800, Q: 0.8 });
-    const g = new GainNode(ctx, { gain: cab ? 0.075 : 0.11 });
+    const g = new GainNode(ctx, { gain: cab ? 0.036 : 0.052 });
     src.connect(filt).connect(g).connect(out);
     src.onended = () => {
       src.disconnect();
@@ -585,10 +1013,24 @@ export function createSound() {
   const tires = layer('bandpass', 360, undefined, out);
   tires.filter.Q.value = 0.85;
 
+  // Tornado voice: low roar plus two howling whistles, tuned per tornado type
+  const roar = layer('bandpass', 160, undefined, ambientOut);
+  const howlA = layer('bandpass', 600, undefined, ambientOut);
+  const howlB = layer('bandpass', 900, undefined, ambientOut);
+  roar.filter.Q.value = 0.8;
+  // [roar Hz, howl Hz, howl sharpness, roar level, howl level, pulse Hz]
+  const VOICES: Record<string, [number, number, number, number, number, number]> = {
+    Corda: [240, 940, 14, 0.7, 1.5, 0.9],
+    Cono: [160, 560, 8, 1.2, 1.1, 0.6],
+    Cuneo: [75, 260, 4, 2.4, 0.7, 0.25],
+    Multivortice: [140, 500, 10, 1.4, 1.2, 2.6],
+    Gemelli: [180, 660, 12, 1.1, 1.2, 0.7],
+  };
+
   const horn = new OscillatorNode(ctx, { type: 'triangle', frequency: 500 });
   const siren = layer('lowpass', 900, horn, ambientOut);
 
-  // 1. Real recorded storm atmosphere layer (SUONO_TEMPESTA.mp3) -> ambientOut bus
+  // 1. Real recorded storm atmosphere layer (audio/ambient/storm.mp3) -> ambientOut bus
   const stormFilter = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 18000, Q: 0.7 });
   const stormGain = new GainNode(ctx, { gain: 0 });
   stormFilter.connect(stormGain).connect(ambientOut);
@@ -603,7 +1045,7 @@ export function createSound() {
     stormTrackReady = true;
   };
 
-  // 2. Real recorded prairie/howling wind layer (CC0 suono_vento.ogg) -> ambientOut bus
+  // 2. Real recorded prairie/howling wind layer (CC0 audio/ambient/wind.ogg) -> ambientOut bus
   const windFilter = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 2400, Q: 0.65 });
   const windGain = new GainNode(ctx, { gain: 0 });
   windFilter.connect(windGain).connect(ambientOut);
@@ -664,8 +1106,31 @@ export function createSound() {
       .catch(() => { /* ignore */ });
   }
 
+  // Eagerly decode real impact SFX (sign_hit.mp3 & vehicle_crash.mp3) with leading-silence trim for 0 ms sync!
+  if (!signHitBuffer && signHitRawPromise) {
+    void signHitRawPromise
+      .then((raw) => (raw ? ctx.decodeAudioData(raw.slice(0)) : null))
+      .then((decoded) => {
+        if (!decoded) return;
+        signHitBuffer = trimLeadingSilence(ctx, decoded);
+        signHitRawPromise = null;
+      })
+      .catch(() => { /* ignore */ });
+  }
+  if (!vehicleCrashBuffer && vehicleCrashRawPromise) {
+    void vehicleCrashRawPromise
+      .then((raw) => (raw ? ctx.decodeAudioData(raw.slice(0)) : null))
+      .then((decoded) => {
+        if (!decoded) return;
+        vehicleCrashBuffer = trimLeadingSilence(ctx, decoded);
+        vehicleCrashRawPromise = null;
+      })
+      .catch(() => { /* ignore */ });
+  }
+
   // short filtered noise: hail & debris -> ambientOut; wipers & radio static -> general out
   function burst(freq: number, gain: number, length: number, pan = 0, ambient = false): void {
+    if (ctx.state !== 'running') return;
     const src = new AudioBufferSourceNode(ctx, { buffer: noise });
     const filter = new BiquadFilterNode(ctx, { type: 'bandpass', frequency: freq });
     const g = new GainNode(ctx, { gain: 0 });
@@ -682,12 +1147,14 @@ export function createSound() {
       g.disconnect();
       panner.disconnect();
     };
-    src.start(t, Math.random() * 2, length);
+    const maxOffset = Math.max(0, noise.duration - length - 0.02);
+    src.start(t, Math.random() * maxOffset, length);
   }
 
   // Cached AudioParam target values avoid flooding the Web Audio automation queue when unchanged
   // (Finite sentinels guaranteed far outside valid ranges — NEVER NaN, since `Math.abs(x - NaN) > eps` is always false!)
   let lastOutGain = -1;
+  let lastUiGain = -1;
   let lastAmbientGain = -1;
   let lastStormGain = -1;
   let lastStormFreq = -1;
@@ -696,6 +1163,14 @@ export function createSound() {
   let lastWindRate = -1;
   let lastRumbleGain = -1;
   let lastRumblePan = -99;
+  let lastRoarGain = -1;
+  let lastHowlAGain = -1;
+  let lastHowlBGain = -1;
+  let lastRoarFreq = -1;
+  let lastHowlAFreq = -1;
+  let lastHowlBFreq = -1;
+  let lastHowlQ = -1;
+  let lastTornadoPan = -99;
   // 5-speed automatic transmission state matched to pickup physics (0..38 m/s forward, 0..8 m/s reverse)
   const GEAR_MIN = [0.0, 5.2, 11.0, 17.5, 24.8] as const;
   const GEAR_MAX = [9.4, 16.6, 24.4, 32.2, 41.0] as const;
@@ -795,15 +1270,23 @@ export function createSound() {
 
     const now = ctx.currentTime;
 
-    // Master ("Volume generale") & Ambient ("Volume ambientale") buses update immediately when changed
-    const targetOut = s.paused ? 0 : settings.volume;
-    if (Math.abs(targetOut - lastOutGain) > 0.001) {
-      out.gain.setTargetAtTime(targetOut, now, 0.1);
+    // Master ("Volume generale") & Ambient ("Volume ambientale") use perceptual quadratic taper (v^2)
+    // so 5% = -52 dB (truly whisper-quiet!) and 50% = -12 dB (natural half-loudness).
+    const vMaster = Math.max(0, Math.min(1, settings.volume));
+    const targetOut = s.paused ? 0 : vMaster * vMaster;
+    if (Math.abs(targetOut - lastOutGain) > 0.00005 || (targetOut === 0 && lastOutGain !== 0)) {
+      out.gain.setTargetAtTime(targetOut, now, 0.08);
       lastOutGain = targetOut;
     }
-    const targetAmbient = settings.ambientVolume;
-    if (Math.abs(targetAmbient - lastAmbientGain) > 0.001) {
-      ambientOut.gain.setTargetAtTime(targetAmbient, now, 0.1);
+    const targetUi = uiGainForVolume(vMaster);
+    if (Math.abs(targetUi - lastUiGain) > 0.0005 || (targetUi === 0 && lastUiGain !== 0)) {
+      uiOut.gain.setTargetAtTime(targetUi, now, 0.04);
+      lastUiGain = targetUi;
+    }
+    const vAmb = Math.max(0, Math.min(1, settings.ambientVolume));
+    const targetAmbient = vAmb * vAmb;
+    if (Math.abs(targetAmbient - lastAmbientGain) > 0.00005 || (targetAmbient === 0 && lastAmbientGain !== 0)) {
+      ambientOut.gain.setTargetAtTime(targetAmbient, now, 0.08);
       lastAmbientGain = targetAmbient;
     }
 
@@ -817,7 +1300,7 @@ export function createSound() {
     if (stateFlipped || paramAcc >= AUDIO_PARAM_INTERVAL) {
       paramAcc = 0;
 
-      // 1. Real recorded storm bed (SUONO_TEMPESTA.mp3, RMS-normalized) — enters gently as storm clouds build & swells in rain/tornado!
+      // 1. Real recorded storm bed (audio/ambient/storm.mp3, RMS-normalized) — enters gently as storm clouds build & swells in rain/tornado!
       const cloudBuild = Math.max(0, ((s.cover ?? 0) - 0.48) / 0.52) * 0.28;
       const stormDrive = Math.min(1, Math.max(cloudBuild, s.storm * 0.98, s.rain * 0.92, near * 0.92));
       const realStormVol = stormTrackReady ? Math.pow(stormDrive, 0.78) * 1.05 * (s.cab ? 0.65 : 1.0) : 0;
@@ -831,10 +1314,10 @@ export function createSound() {
         lastStormFreq = stormCut;
       }
 
-      // 2. Real recorded howling prairie wind loop (CC0 suono_vento.ogg, RMS-normalized) — unmistakable breeze even in clear skies!
+      // 2. Real recorded prairie wind loop (CC0 audio/ambient/wind.ogg) — gentle subtle breeze in calm weather, builds smoothly in storms
       const windNorm = Math.min(1, Math.max(0, (s.wind - 1.5) / 48));
       const gustPulse = 0.88 + 0.12 * Math.sin(time * 1.15);
-      const windVol = windTrackReady ? (0.32 + Math.pow(windNorm, 0.82) * 0.74) * (s.cab ? 0.56 : 1.0) * gustPulse : 0;
+      const windVol = windTrackReady ? (0.11 + Math.pow(windNorm, 0.92) * 0.36) * (s.cab ? 0.56 : 1.0) * gustPulse : 0;
       if (Math.abs(windVol - lastWindGain) > 0.003) {
         windGain.gain.setTargetAtTime(windVol, now, 0.25);
         lastWindGain = windVol;
@@ -852,6 +1335,78 @@ export function createSound() {
         }
       }
 
+      // Per-type tornado roar and howl, swelling with proximity and panned towards the funnel
+      // Skipped entirely when silent (zero automation spam & zero per-frame array allocations!)
+      const reachN = near * near * (s.cab ? 0.6 : 1);
+      if (reachN <= 0.0001) {
+        if (lastRoarGain !== 0) {
+          roar.gain.gain.setTargetAtTime(0, now, 0.3);
+          lastRoarGain = 0;
+        }
+        if (lastHowlAGain !== 0) {
+          howlA.gain.gain.setTargetAtTime(0, now, 0.3);
+          lastHowlAGain = 0;
+        }
+        if (lastHowlBGain !== 0) {
+          howlB.gain.gain.setTargetAtTime(0, now, 0.3);
+          lastHowlBGain = 0;
+        }
+      } else {
+        const kind = s.twister?.kind ?? '';
+        const voice = VOICES[kind] ?? VOICES.Cono!;
+        const roarHz = voice[0];
+        const howlHz = voice[1];
+        const howlQ = voice[2];
+        const roarLvl = voice[3];
+        const howlLvl = voice[4];
+        const pulse = voice[5];
+        const swell = 0.75 + 0.25 * Math.sin(time * pulse * 6.283) * Math.sin(time * 1.7);
+        const sway = Math.sin(time * 0.9) * 0.18 + Math.sin(time * 2.3) * 0.07;
+
+        const nextRoarFreq = roarHz * (1 + sway * 0.4);
+        if (Math.abs(nextRoarFreq - lastRoarFreq) > 1.5) {
+          roar.filter.frequency.setTargetAtTime(nextRoarFreq, now, 0.2);
+          lastRoarFreq = nextRoarFreq;
+        }
+        const nextRoarGain = reachN * roarLvl * swell;
+        if (Math.abs(nextRoarGain - lastRoarGain) > 0.004) {
+          roar.gain.gain.setTargetAtTime(nextRoarGain, now, 0.3);
+          lastRoarGain = nextRoarGain;
+        }
+        if (howlQ !== lastHowlQ) {
+          howlA.filter.Q.value = howlQ;
+          howlB.filter.Q.value = howlQ;
+          lastHowlQ = howlQ;
+        }
+        const nextHowlAFreq = howlHz * (1 + sway);
+        if (Math.abs(nextHowlAFreq - lastHowlAFreq) > 3) {
+          howlA.filter.frequency.setTargetAtTime(nextHowlAFreq, now, 0.15);
+          lastHowlAFreq = nextHowlAFreq;
+        }
+        const nextHowlBFreq = howlHz * (kind === 'Gemelli' ? 1.19 : 1.5) * (1 - sway);
+        if (Math.abs(nextHowlBFreq - lastHowlBFreq) > 3) {
+          howlB.filter.frequency.setTargetAtTime(nextHowlBFreq, now, 0.15);
+          lastHowlBFreq = nextHowlBFreq;
+        }
+        const nextHowlAGain = reachN * howlLvl * swell;
+        if (Math.abs(nextHowlAGain - lastHowlAGain) > 0.004) {
+          howlA.gain.gain.setTargetAtTime(nextHowlAGain, now, 0.3);
+          lastHowlAGain = nextHowlAGain;
+        }
+        const nextHowlBGain = reachN * howlLvl * 0.55;
+        if (Math.abs(nextHowlBGain - lastHowlBGain) > 0.004) {
+          howlB.gain.gain.setTargetAtTime(nextHowlBGain, now, 0.3);
+          lastHowlBGain = nextHowlBGain;
+        }
+        const tPan = (s.twister?.pan ?? 0) * 0.8;
+        if (Math.abs(tPan - lastTornadoPan) > 0.015) {
+          roar.pan.pan.setTargetAtTime(tPan, now, 0.15);
+          howlA.pan.pan.setTargetAtTime(tPan, now, 0.15);
+          howlB.pan.pan.setTargetAtTime(tPan, now, 0.15);
+          lastTornadoPan = tPan;
+        }
+      }
+
       // Sub-bass tornado proximity rumble
       const rumbleVol = near * near * 2.2;
       if (Math.abs(rumbleVol - lastRumbleGain) > 0.004) {
@@ -866,7 +1421,7 @@ export function createSound() {
         }
       }
 
-      // Real recorded pickup engine (SUONO_MACCHINA.mp3) driven by 5-speed gearbox & RPM -> routed to Volume generale!
+      // Real recorded pickup engine (audio/vehicle/engine.mp3) driven by 5-speed gearbox & RPM -> routed to Volume generale!
       if (carTrackReady && carAssets && engineLowSrc && engineHighSrcA && engineHighSrcB) {
         // 36 Hz deep idle purr -> 98 Hz smooth top-speed roar (rock-steady in 5th gear, crisp drop on every upshift!)
         const engineHz = 36 + rpm * 62;
@@ -904,10 +1459,10 @@ export function createSound() {
           lastEngineFreq = engCut;
         }
 
-        // Natural, comfortable default engine loudness (balanced beneath storm/wind, never overpowering!)
+        // Balanced, restrained pickup engine loudness (quiet at 5% master volume, comfortable cruise at 50-80%)
         const engVol =
-          (0.11 + rpm * 0.095 + absThrottle * 0.085) *
-          (s.cab ? 0.76 : 1.0) *
+          (0.048 + rpm * 0.042 + absThrottle * 0.038) *
+          (s.cab ? 0.74 : 1.0) *
           shiftCut;
         if (Math.abs(engVol - lastEngineGain) > 0.002) {
           engineMasterGain.gain.setTargetAtTime(engVol, now, shiftTimer > 0 ? 0.035 : 0.09);
@@ -957,14 +1512,21 @@ export function createSound() {
 
   // CB radio: static around a synthetic voice
   function radio(text: string): void {
+    if (settings.volume <= 0.001) return;
     burst(1800, 0.25, 0.5);
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'it-IT';
-    u.rate = 1.1;
-    u.pitch = 0.6;
-    u.volume = settings.volume;
-    u.onend = () => burst(2200, 0.2, 0.35);
-    speechSynthesis.speak(u);
+    if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return;
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = settings.language === 'en' ? 'en-US' : 'it-IT';
+      u.rate = 1.1;
+      u.pitch = 0.6;
+      u.volume = Math.max(0, Math.min(1, settings.volume));
+      u.onend = () => burst(2200, 0.2, 0.35);
+      u.onerror = () => {};
+      speechSynthesis.speak(u);
+    } catch {
+      /* speech synthesis unavailable or blocked */
+    }
   }
 
   // Pre-allocated telemetry object avoids 2 string + 2 object allocations per frame
@@ -981,6 +1543,9 @@ export function createSound() {
     },
     get carLoaded() {
       return carTrackReady;
+    },
+    get impactAudioLoaded() {
+      return !!signHitBuffer && !!vehicleCrashBuffer;
     },
     get engineTelemetry() {
       telemetryBuf.gear = gear + 1;

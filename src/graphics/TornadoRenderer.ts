@@ -16,6 +16,13 @@ export const KINDS = [
   { name: 'Gemelli', width: [64, 155], flare: 2.0 },
 ];
 const WIND = [33, 45, 58, 72, 88, 108];
+const LOOKS: { col: [number, number, number]; striae: number; density: number }[] = [
+  { col: [1.9, 1.95, 2.05], striae: 0.3, density: 1.5 },
+  { col: [1.15, 1.15, 1.18], striae: 0.24, density: 1.15 },
+  { col: [0.55, 0.6, 0.68], striae: 0.12, density: 1.35 },
+  { col: [0.95, 0.9, 0.85], striae: 0.36, density: 1.1 },
+  { col: [1.35, 1.3, 1.4], striae: 0.28, density: 1.2 },
+];
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const ramp = (t: number, a: number, b: number) => THREE.MathUtils.smoothstep(t, a, b);
 
@@ -24,6 +31,8 @@ const funnelShader = /* glsl */ `
   uniform vec3 base, sky, fogColor, sunDir, sunColor, tint, flashPos;
   uniform vec2 bend;
   uniform float time, radius, flare, reach, dust, fade, multi, bound, flash, efNorm, fogDensity, night, stormSteps;
+  uniform float striae, density;
+  uniform vec3 kindCol;
   uniform mat4 projectionMatrix;
   varying vec3 vWorld;
 
@@ -264,6 +273,9 @@ const funnelShader = /* glsl */ `
     vec3 ambTint = tint * 1.15;
     bool hasFlash = flash > 0.01;
     vec3 flashTint = vec3(0.62, 0.74, 1.0) * flash * 0.65;
+    // Hoist loop-invariant upper-funnel lightning flicker outside the 56-step raymarch loop
+    float innerFlash = pow(max(0.0, sin(time * 1.7) * sin(time * 4.3 + 1.0)), 24.0) * (0.25 + 0.75 * night) * efNorm;
+    bool hasInnerFlash = innerFlash > 0.001;
 
     vec3 dustCol = vec3(0.16, 0.11, 0.068);
     vec3 funnelMidCol = vec3(0.068, 0.082, 0.098);
@@ -310,6 +322,16 @@ const funnelShader = /* glsl */ `
           vec3 direct = directMul * (sunLit * (0.85 + forwardScatter * 0.45));
           vec3 c = baseAlbedo * (ambLit * ambTint + direct);
 
+          // Rotating condensation bands spiralling up the funnel (guard atan(0,0) NaN on centerline!)
+          vec2 rel = p.xz - bend * (hNorm * hNorm);
+          float spiral = dot(rel, rel) > 1e-4 ? sin(atan(rel.y, rel.x) * 3.0 + p.y * 0.075 - time * 5.0) : 0.0;
+          c *= mix(kindCol * (1.0 + striae * spiral), vec3(1.0), dustW);
+
+          // Lightning flickering inside the upper funnel
+          if (hasInnerFlash) {
+            c += vec3(0.30, 0.40, 0.90) * innerFlash * smoothstep(0.4, 0.9, hNorm);
+          }
+
           // Silver lining on the thin sunlit edges of the funnel
           c += rimSunMul * (1.0 - d) * (1.0 - dustW);
 
@@ -318,7 +340,7 @@ const funnelShader = /* glsl */ `
             c += flashTint * (0.45 + 0.85 * (1.0 - d * 0.65));
           }
 
-          float a = 1.0 - exp(-d * len * (0.115 + 0.045 * dustW));
+          float a = 1.0 - exp(-d * len * (0.115 + 0.045 * dustW) * density);
           sum += c * a * through;
           through *= 1.0 - a;
           if (first < 0.0 && through < 0.90) first = t;
@@ -342,7 +364,7 @@ const funnelShader = /* glsl */ `
     col = mix(col, fogColor, clamp(fogFactor, 0.0, 0.88));
 
     vec4 clip = projectionMatrix * viewMatrix * vec4(cameraPosition + ray * first, 1.0);
-    gl_FragDepth = clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 1.0);
+    gl_FragDepth = clamp(clip.z / max(clip.w, 1e-5) * 0.5 + 0.5, 0.0, 1.0);
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -373,6 +395,9 @@ function createVortex(scene: THREE.Scene, noise: THREE.Data3DTexture, env: Recor
     bound: { value: 100 },
     efNorm: { value: 0.4 },
     stormSteps: { value: 47 },
+    striae: { value: 0.2 },
+    density: { value: 1 },
+    kindCol: { value: new THREE.Color(1, 1, 1) },
     dustSprite: { value: getSoftParticleTexture() },
   };
 
@@ -513,13 +538,13 @@ function createVortex(scene: THREE.Scene, noise: THREE.Data3DTexture, env: Recor
           float baseSize = min(16.0 + radius * 0.42, 115.0);
           float size = baseSize * (0.65 + life * 1.05) * (0.7 + seed.z * 0.6);
 
-          // View-space frustum cull + billboard construction avoids off-screen quad rasterization & extra matrix mul
+          // View-space frustum cull (FOV/zoom-safe via projectionMatrix diagonal) avoids off-screen quad rasterization
           vec4 vCenter = viewMatrix * vec4(center, 1.0);
           float halfSz = size * 0.75;
           if (
             vCenter.z > halfSz ||
-            abs(vCenter.x * projectionMatrix[0][0]) > -vCenter.z + size ||
-            abs(vCenter.y * projectionMatrix[1][1]) > -vCenter.z + size
+            abs(vCenter.x * projectionMatrix[0][0]) > -vCenter.z + halfSz * projectionMatrix[0][0] ||
+            abs(vCenter.y * projectionMatrix[1][1]) > -vCenter.z + halfSz * projectionMatrix[1][1]
           ) {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             return;
@@ -634,8 +659,15 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
     heading = dir + (Math.random() < 0.5 ? 1 : -1) * rand(Math.PI * 0.25, Math.PI * 0.75);
     speed = rand(6.5, 16.5);
     seek = Math.random() < 0.35 ? rand(6, 16) : 0;
+    strength = 0;
     lastStampX[0] = lastStampX[1] = Number.NaN;
     lastStampZ[0] = lastStampZ[1] = Number.NaN;
+    // Clear any stale secondary/previous vortex immediately so switching from Twins leaves zero 1-frame ghost
+    for (let i = 0; i < vortices.length; i++) {
+      const v = vortices[i]!;
+      v.funnel.visible = v.debris.visible = v.dustPuffs.visible = false;
+      windSystem?.setVortex(i as 0 | 1, false, 0, 0, 20, 0, 0);
+    }
     // Manual spawn (key G): skip the invisible build-up and appear closer
     if (instant) age = duration * 0.22;
     const d = (instant ? rand(320, 520) : rand(560, 1020)) + radius;
@@ -655,7 +687,7 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
     out.windSpeed = 0;
     out.strength = 0;
     out.ef = ef;
-    if (kind < 0) return out;
+    if (kind < 0 || !Number.isFinite(x) || !Number.isFinite(z)) return out;
 
     let bestScore = Infinity;
     for (let i = 0; i < vortices.length; i++) {
@@ -691,15 +723,15 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
   // Rankine vortex with inflow in scene coordinates (used by HUD & quick queries)
   function wind(x: number, z: number, out = { x: 0, z: 0 }): { x: number; z: number } {
     out.x = out.z = 0;
-    if (kind < 0) return out;
+    if (kind < 0 || !Number.isFinite(x) || !Number.isFinite(z)) return out;
     for (let i = 0; i < vortices.length; i++) {
       const v = vortices[i]!;
       if (!v.funnel.visible) continue;
       const dx = x - v.u.base!.value.x;
       const dz = z - v.u.base!.value.z;
       const r = Math.max(Math.hypot(dx, dz), 0.1);
-      const core = v.u.radius!.value + 5;
-      const speedAt = WIND[ef]! * strength * (r < core ? r / core : core / r);
+      const core = Math.max(8, v.u.radius!.value) + 5;
+      const speedAt = WIND[ef]! * strength * (i ? 0.75 : 1.0) * (r < core ? r / core : core / r);
       out.x += ((dz - dx * 0.45) / r) * speedAt;
       out.z += ((-dx - dz * 0.45) / r) * speedAt;
     }
@@ -761,7 +793,7 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
       v.debris.visible = hasGroundDust;
       v.dustPuffs.visible = hasGroundDust;
       if (!on) {
-        lastStampX[i] = Number.NaN;
+        lastStampX[i] = lastStampZ[i] = Number.NaN;
         windSystem?.setVortex(i as 0 | 1, false, 0, 0, 20, 0, 0);
         continue;
       }
@@ -776,6 +808,11 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
 
       // Twin vortices raymarch two volumes: fewer steps each keeps the frame budget
       v.u.stormSteps!.value = baseSteps * (kind === 4 ? 0.72 : 1);
+      // Each type has its own look: pale tight rope, classic cone, black wedge, banded multivortex, ashen twins
+      const look = LOOKS[kind]!;
+      (v.u.kindCol!.value as THREE.Color).setRGB(look.col[0], look.col[1], look.col[2]);
+      v.u.striae!.value = look.striae;
+      v.u.density!.value = look.density;
       v.u.base!.value.set(sx, -4, sz);
       v.u.radius!.value = r;
       v.u.flare!.value = flare;

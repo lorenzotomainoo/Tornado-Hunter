@@ -217,7 +217,7 @@ export function detectDeviceTier(renderer: THREE.WebGLRenderer): QualityLevel {
   }
 
   const lowGpu = /SwiftShader|llvmpipe|Intel\(R\) HD|Intel\(R\) UHD|Mali-G5|Adreno \(TM\) 5|Apple A1[0-2]/i.test(gpuName);
-  const highGpu = /RTX|RX 6|RX 7|RX 8|RX 9|Radeon RX|GTX 16|GTX 10[78]|Arc [AB][57]|M2|M3|M4|Apple GPU/i.test(gpuName);
+  const highGpu = /RTX|RX 6|RX 7|RX 8|RX 9|Radeon RX|GTX 16|GTX 10[78]|Arc [AB][57]|M[2-5]|Apple GPU/i.test(gpuName);
 
   if (isMobile || maxTex <= 2048) return 0;
   if (lowGpu || cores <= 4) return 1;
@@ -235,6 +235,7 @@ export class GraphicsQualityManager {
   private lowTimer = 0;
   private steadyTimer = 0;
   private cooldown = 3.0;
+  private failedUpgradeLevel = -1;
 
   constructor(renderer: THREE.WebGLRenderer, initialLevel?: number, auto = false) {
     this.renderer = renderer;
@@ -281,10 +282,14 @@ export class GraphicsQualityManager {
     this.lowTimer = 0;
     this.steadyTimer = 0;
     this.cooldown = 2.0;
+    this.failedUpgradeLevel = -1;
   }
 
   setLevel(level: number, disableAuto = false): void {
-    if (disableAuto) this._auto = false;
+    if (disableAuto) {
+      this._auto = false;
+      this.failedUpgradeLevel = -1;
+    }
     const clamped = Math.max(0, Math.min(QUALITY_PROFILES.length - 1, Math.round(level))) as QualityLevel;
     if (clamped === this._level) return;
     this._level = clamped;
@@ -311,6 +316,7 @@ export class GraphicsQualityManager {
 
   /** Computes effective pixelRatio honoring both tier cap and total drawing-buffer pixel budget. */
   syncPixelRatio(width = window.innerWidth, height = window.innerHeight): number {
+    if (width <= 0 || height <= 0) return this.renderer.getPixelRatio();
     const p = this.resolvedProfiles[this._level]!;
     const rawDpr = window.devicePixelRatio || 1;
     let dpr = Math.min(rawDpr, p.pixelRatioMax);
@@ -344,19 +350,23 @@ export class GraphicsQualityManager {
       return;
     }
 
-    // Downgrade smoothly if sustained below ~47 FPS (21 ms)
+    // Downgrade smoothly if sustained below ~47 FPS (21 ms); remember failed level to prevent ping-ponging!
     if (this.emaFrameMs > 21.0 && this._level > 0) {
       this.lowTimer += realDt;
       this.steadyTimer = 0;
       if (this.lowTimer > 2.2) {
+        this.failedUpgradeLevel = this._level;
         this.setLevel(this._level - 1, false);
       }
     } else if (this.emaFrameMs <= 17.4 && ms <= 19.5 && this._level < 3) {
-      // Upgrade smoothly when holding rock-solid 60Hz/75Hz stability (with clean hysteresis below 21ms!)
+      // Upgrade smoothly when holding rock-solid 60Hz/75Hz stability (3x longer hold before retrying a downgraded tier!)
+      const nextLevel = this._level + 1;
+      const requiredSteady = nextLevel === this.failedUpgradeLevel ? 22.5 : 7.5;
       this.steadyTimer += realDt;
       this.lowTimer = 0;
-      if (this.steadyTimer > 7.5) {
-        this.setLevel(this._level + 1, false);
+      if (this.steadyTimer > requiredSteady) {
+        this.failedUpgradeLevel = -1;
+        this.setLevel(nextLevel, false);
       }
     } else {
       this.lowTimer = Math.max(0, this.lowTimer - realDt * 0.5);

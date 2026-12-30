@@ -34,27 +34,30 @@ export class WindSystem {
 
   setVortex(index: 0 | 1, active: boolean, x: number, z: number, coreRadius: number, maxWind: number, strength: number): void {
     const v = this.vortices[index];
-    v.active = active;
-    v.x = x;
-    v.z = z;
-    v.coreRadius = coreRadius > 5 ? coreRadius : 5;
-    v.maxWind = maxWind;
-    v.strength = strength;
+    v.active = active && Number.isFinite(x) && Number.isFinite(z);
+    v.x = Number.isFinite(x) ? x : 0;
+    v.z = Number.isFinite(z) ? z : 0;
+    v.coreRadius = Number.isFinite(coreRadius) && coreRadius > 5 ? coreRadius : 5;
+    v.maxWind = Number.isFinite(maxWind) && maxWind > 0 ? maxWind : 0;
+    v.strength = Number.isFinite(strength) && strength > 0 ? strength : 0;
   }
 
   update(dt: number, stormIntensity: number, rainIntensity: number, hailIntensity: number): void {
-    if (dt > 0) {
+    if (Number.isFinite(dt) && dt > 0) {
+      const sInt = Number.isFinite(stormIntensity) ? (stormIntensity < 0 ? 0 : stormIntensity > 1 ? 1 : stormIntensity) : 0;
+      const rInt = Number.isFinite(rainIntensity) ? (rainIntensity < 0 ? 0 : rainIntensity > 1 ? 1 : rainIntensity) : 0;
+      const hInt = Number.isFinite(hailIntensity) ? (hailIntensity < 0 ? 0 : hailIntensity > 1 ? 1 : hailIntensity) : 0;
       this.time += dt;
 
       // Storm intensity drives wind speed, directional shear, gusts and squall bursts
-      const targetSpeed = 2.8 + stormIntensity * 18.0 + rainIntensity * 5.5 + hailIntensity * 8.0;
+      const targetSpeed = 2.8 + sInt * 18.0 + rInt * 5.5 + hInt * 8.0;
       this.baseSpeed += (targetSpeed - this.baseSpeed) * (1 - Math.exp(-dt * 0.6));
 
       // Sudden storm squalls
       this.squallTimer -= dt;
       if (this.squallTimer <= 0) {
-        this.squallTimer = 4 + Math.random() * (14 - stormIntensity * 8);
-        this.squall = (0.25 + Math.random() * 0.75) * (0.2 + stormIntensity * 0.95);
+        this.squallTimer = 4 + Math.random() * (14 - sInt * 8);
+        this.squall = (0.25 + Math.random() * 0.75) * (0.2 + sInt * 0.95);
       }
       if (this.squall > 1e-5) {
         this.squall *= Math.exp(-dt * 0.45);
@@ -62,13 +65,15 @@ export class WindSystem {
         this.squall = 0;
       }
 
-      // Subtle slow veering of ambient wind direction + rapid jitter in storms
-      this.angle += (Math.sin(this.time * 0.13) * 0.04 + Math.sin(this.time * 0.71) * 0.08 * stormIntensity) * dt;
+      // Subtle slow veering of ambient wind direction + rapid jitter in storms (wrapped to [-PI, PI] for trig precision)
+      this.angle += (Math.sin(this.time * 0.13) * 0.04 + Math.sin(this.time * 0.71) * 0.08 * sInt) * dt;
+      if (this.angle > Math.PI) this.angle -= Math.PI * 2;
+      else if (this.angle < -Math.PI) this.angle += Math.PI * 2;
       this.ambientDir.set(Math.cos(this.angle), Math.sin(this.angle));
 
       const waveGust = 0.5 + 0.5 * Math.sin(this.time * 0.55) * Math.cos(this.time * 0.23);
-      this.gust = (0.2 + waveGust * 0.65 + this.squall) * (0.35 + stormIntensity * 0.9);
-      const rawTurb = 0.12 + stormIntensity * 0.72 + this.squall * 0.35;
+      this.gust = (0.2 + waveGust * 0.65 + this.squall) * (0.35 + sInt * 0.9);
+      const rawTurb = 0.12 + sInt * 0.72 + this.squall * 0.35;
       this.turbulence = rawTurb < 0.1 ? 0.1 : rawTurb > 1.0 ? 1.0 : rawTurb;
       this.ambientSpeed = this.baseSpeed * (0.8 + 0.45 * this.gust);
 

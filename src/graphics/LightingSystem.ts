@@ -136,7 +136,7 @@ export class LightingSystem {
           // Bright horizon strip and distant tree line: gives the paint crisp reflection lines
           sky += horizon * 0.45 * exp(-abs(d.y - 0.05) * 28.0);
           vec3 col = d.y >= 0.0 ? sky : mix(horizon * 0.65, ground, pow(clamp(-d.y, 0.0, 1.0), 0.45));
-          float az = atan(d.z, d.x);
+          float az = (d.x * d.x + d.z * d.z) > 1e-6 ? atan(d.z, d.x) : 0.0;
           float trees = 0.012 + 0.022 * max(0.0, sin(az * 17.0) * sin(az * 41.0 + 1.3));
           col = mix(col, ground * 0.6, (1.0 - smoothstep(trees, trees + 0.006, d.y)) * smoothstep(-0.04, 0.0, d.y));
           gl_FragColor = vec4(col, 1.0);
@@ -186,9 +186,12 @@ export class LightingSystem {
 
     const prevRT = this.renderer.getRenderTarget();
     const prevToneMapping = this.renderer.toneMapping;
+    const prevAutoClear = this.renderer.autoClear;
     this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.autoClear = false;
     this.renderer.setRenderTarget(this.equirectRT);
     this.renderer.render(this.envScene, this.envCamera);
+    this.renderer.autoClear = prevAutoClear;
     this.renderer.toneMapping = prevToneMapping;
     this.renderer.setRenderTarget(prevRT);
 
@@ -226,7 +229,7 @@ export class LightingSystem {
 
     const projR = Math.round(focusPos.dot(this.tmpRight) / texelSize) * texelSize;
     const projU = Math.round(focusPos.dot(this.tmpUp) / texelSize) * texelSize;
-    const projD = focusPos.dot(this.tmpDir);
+    const projD = Math.round(focusPos.dot(this.tmpDir) / texelSize) * texelSize;
     this.tmpTarget
       .copy(this.tmpRight)
       .multiplyScalar(projR)
@@ -253,10 +256,13 @@ export class LightingSystem {
           Math.abs(this.tmpDir.y - this.lastSunY) +
           Math.abs(this.tmpDir.z - this.lastSunZ);
         const stationary = moveSq < 0.0004 && sunMove < 0.0005;
+        // Force immediate rebuild on large jumps (e.g. 512m floating-origin rebase or truck reset!) so storm/night shadows never pop!
+        const jumped = moveSq > 16;
         // During overcast storm gloom or dark night, sun shadows are softly diffused -> 37.5Hz half-rate saves 50% shadow GPU!
         const diffusedStorm = (cover > 0.68 && dark > 0.55) || night > 0.80;
         const shouldUpdate =
           this.shadowDirty ||
+          jumped ||
           Number.isNaN(moveSq) ||
           (stationary ? (this.shadowFrame & 3) === 0 : diffusedStorm ? (this.shadowFrame & 1) === 0 : true);
 

@@ -12,8 +12,8 @@ All downloaded PBR textures and 3D models below are sourced from [Poly Haven](ht
 - **Bark Brown 02** (`textures/bark/`) — CC0 — https://polyhaven.com/a/bark_brown_02 (Authors: Rob Tuytel)
 
 ## 3D Models (glTF 1K)
-- **Barrel_01** (`models/barrel/Barrel_01_1k.gltf`) — CC0 — https://polyhaven.com/a/Barrel_01 (Authors: Jorge Camacho)
-- **Wooden Crate 01** (`models/crate/wooden_crate_01_1k.gltf`) — CC0 — https://polyhaven.com/a/wooden_crate_01 (Authors: James Ray Cock)
+- **Barrel_01** (`models/props/barrel/barrel.gltf`) — CC0 — https://polyhaven.com/a/Barrel_01 (Authors: Jorge Camacho)
+- **Wooden Crate 01** (`models/props/wooden_crate/wooden_crate.gltf`) — CC0 — https://polyhaven.com/a/wooden_crate_01 (Authors: James Ray Cock)
 
 ## Audio
-- `audio/suono_vento.ogg` — Wikimedia Commons `File:Howling wind.ogg` (CC0 1.0 Public Domain)
+- `audio/ambient/wind.ogg` — Wikimedia Commons `File:Howling wind.ogg` (CC0 1.0 Public Domain)

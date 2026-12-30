@@ -15,6 +15,7 @@ export function createGlass(weather: Weather) {
     aspect: { value: 1 },
     uWiperT: { value: 1.65 },
     uWiperPhase: { value: 0 },
+    uWiperPause: { value: 0 },
     uSlide0: { value: 0 },
     uThresh0: { value: 0 },
     uThresh1: { value: 0 },
@@ -40,7 +41,7 @@ export function createGlass(weather: Weather) {
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform float time, aspect, uWiperT, uWiperPhase, uSlide0, uThresh0, uThresh1, uShineScale;
+      uniform float time, aspect, uWiperT, uWiperPhase, uWiperPause, uSlide0, uThresh0, uThresh1, uShineScale;
       varying vec2 vUv;
 
       float rnd(vec2 p) {
@@ -83,24 +84,26 @@ export function createGlass(weather: Weather) {
 
         if (!hit1 && !hit2) discard;
 
-        // Dual wiper sweep arcs synced to the real 3D windshield wiper blades (only evaluated on droplet pixels!)
+        // Dual wiper sweep arcs synced to the real 3D windshield wiper blades (skipped completely when wipers are off!)
         float since = 9.0;
-        vec2 w0 = p - vec2(aspect * 0.28, 0.16);
-        float r0sq = dot(w0, w0);
-        if (r0sq > 0.012 && r0sq < 0.42) {
-          float s = 1.0 - (atan(w0.y, w0.x) - 0.12) * 0.68;
-          if (s >= 0.0 && s <= 1.0) {
-            float halfS = s * 0.5;
-            since = min(since, min(fract(uWiperPhase - halfS), fract(uWiperPhase - 1.0 + halfS)) * uWiperT);
+        if (uWiperPause < 8.5) {
+          vec2 w0 = p - vec2(aspect * 0.28, 0.16);
+          float r0sq = dot(w0, w0);
+          if (r0sq > 0.012 && r0sq < 0.42) {
+            float s = 1.0 - (atan(w0.y, w0.x) - 0.12) * 0.68;
+            if (s >= 0.0 && s <= 1.0) {
+              float halfS = s * 0.5;
+              since = min(since, min(fract(uWiperPhase - halfS), fract(uWiperPhase - 1.0 + halfS)) * uWiperT + uWiperPause);
+            }
           }
-        }
-        vec2 w1 = p - vec2(aspect * 0.68, 0.16);
-        float r1sq = dot(w1, w1);
-        if (r1sq > 0.012 && r1sq < 0.38) {
-          float s = 1.0 - (atan(w1.y, w1.x) - 0.12) * 0.68;
-          if (s >= 0.0 && s <= 1.0) {
-            float halfS = s * 0.5;
-            since = min(since, min(fract(uWiperPhase - halfS), fract(uWiperPhase - 1.0 + halfS)) * uWiperT);
+          vec2 w1 = p - vec2(aspect * 0.68, 0.16);
+          float r1sq = dot(w1, w1);
+          if (r1sq > 0.012 && r1sq < 0.38) {
+            float s = 1.0 - (atan(w1.y, w1.x) - 0.12) * 0.68;
+            if (s >= 0.0 && s <= 1.0) {
+              float halfS = s * 0.5;
+              since = min(since, min(fract(uWiperPhase - halfS), fract(uWiperPhase - 1.0 + halfS)) * uWiperT + uWiperPause);
+            }
           }
         }
 
@@ -162,6 +165,8 @@ export function createGlass(weather: Weather) {
   quad.frustumCulled = false;
   scene.add(quad);
 
+  let pauseStartT = -1;
+
   function render(
     renderer: THREE.WebGLRenderer,
     view: string,
@@ -176,11 +181,27 @@ export function createGlass(weather: Weather) {
     const clamped = level > 1 ? 1 : level;
     const t = weather.env.time.value;
     const wiperT = wiper ? wiper.wiperPeriod : 1.48 + (0.70 - 1.48) * clamped;
-    const phase = wiper ? wiper.wiperPhase : (t / wiperT) % 1;
+    const phase = wiper ? wiper.wiperPhase : (((t / wiperT) % 1) + 1) % 1;
+
+    let wiperPause = 0;
+    if (wiper) {
+      if (!wiper.wiperActive) {
+        pauseStartT = -1;
+        wiperPause = 9.0;
+      } else if (phase <= 0.0001) {
+        if (pauseStartT < 0 || t < pauseStartT) pauseStartT = t;
+        wiperPause = t - pauseStartT;
+      } else {
+        pauseStartT = -1;
+      }
+    } else {
+      pauseStartT = -1;
+    }
 
     uniforms.aspect.value = aspect;
     uniforms.uWiperT.value = wiperT;
     uniforms.uWiperPhase.value = phase;
+    uniforms.uWiperPause.value = wiperPause;
     uniforms.uSlide0.value = t * (0.28 + clamped * 0.45);
     uniforms.uThresh0.value = clamped * 0.32;
     uniforms.uThresh1.value = clamped * 0.46;

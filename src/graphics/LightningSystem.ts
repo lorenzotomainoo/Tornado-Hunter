@@ -169,7 +169,7 @@ export class LightningSystem {
       lpf.type = 'lowpass';
       lpf.frequency.value = distantSheet ? 240 : 420;
       const gain = new GainNode(ctx, { gain: 0 });
-      // Very subtle single-thunder accent layered gently beneath SUONO_TEMPESTA.mp3
+      // Very subtle single-thunder accent layered gently beneath audio/ambient/storm.mp3
       const vol = distantSheet
         ? Math.min(0.055, 70 / Math.max(250, distance))
         : Math.min(0.11, 150 / Math.max(200, distance));
@@ -322,6 +322,9 @@ export class LightningSystem {
     this.active = true;
     this.age = 0;
     this.duration = 0.42 + Math.random() * 0.2;
+    // Set leader-stroke intensity immediately so frame 0 blazes in sync with weather.env.flash instead of reusing the prior bolt's decayed value!
+    this.coreMat.uniforms.intensity!.value = 1.0;
+    this.haloMat.uniforms.intensity!.value = 0.85;
     this.coreMesh.visible = this.haloMesh.visible = true;
 
     weather.env.flashPos.value.set(sx, 580, sz);
@@ -341,11 +344,13 @@ export class LightningSystem {
   }
 
   public update(dt: number, camera: THREE.Camera, cell: THREE.Vector2, weather: Weather): void {
-    if (dt <= 0) return;
+    if (!Number.isFinite(dt) || dt <= 0) return;
     if (this.active) {
       this.age += dt;
       if (this.age >= this.duration) {
         this.active = false;
+        this.coreMat.uniforms.intensity!.value = 0;
+        this.haloMat.uniforms.intensity!.value = 0;
         this.coreMesh.visible = this.haloMesh.visible = false;
       } else {
         const u = this.age / this.duration;
@@ -371,5 +376,12 @@ export class LightningSystem {
         this.waitSheet = 1.6 + Math.random() * 5.0;
       }
     }
+  }
+
+  public dispose(): void {
+    this.coreGeo.dispose();
+    this.haloGeo.dispose();
+    this.coreMat.dispose();
+    this.haloMat.dispose();
   }
 }

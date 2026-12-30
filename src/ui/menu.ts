@@ -1,15 +1,19 @@
 import { ACTIONS, bound, saveSettings, settings } from '../core/settings';
+import { getLang, onLangChange, setLang, t, translateAction, translateQuality } from '../core/i18n';
 import { QUALITY_PROFILES } from '../graphics/GraphicsQualityManager';
 
 const label = (code: string) =>
   code
     .replace(/^Key|^Digit/, '')
-    .replace('Space', 'Spazio')
-    .replace('Enter', 'Invio')
+    .replace(/^Arrow/, '')
+    .replace('Space', t('keySpace'))
+    .replace('Enter', t('keyEnter'))
     .replace('ShiftLeft', 'Shift')
     .replace('ShiftRight', 'Shift')
     .replace('ControlLeft', 'Ctrl')
-    .replace('ControlRight', 'Ctrl');
+    .replace('ControlRight', 'Ctrl')
+    .replace('AltLeft', 'Alt')
+    .replace('AltRight', 'Alt');
 
 interface KeyDef {
   code: string;
@@ -87,9 +91,19 @@ export function createMenu(
   document.body.appendChild(root);
   let started = false;
   let activeResizeCleanup: (() => void) | null = null;
+  let activeRebindCleanup: (() => void) | null = null;
   let viewStack: MenuView[] = ['home'];
 
+  function cancelRebind(): void {
+    if (activeRebindCleanup) {
+      activeRebindCleanup();
+      activeRebindCleanup = null;
+    }
+    delete document.body.dataset.binding;
+  }
+
   function clearResize(): void {
+    cancelRebind();
     if (activeResizeCleanup) {
       activeResizeCleanup();
       activeResizeCleanup = null;
@@ -107,6 +121,7 @@ export function createMenu(
 
   function button(text: string, action: () => void, parent: HTMLElement = root): HTMLButtonElement {
     const b = document.createElement('button');
+    b.type = 'button';
     b.textContent = text;
     b.onclick = action;
     parent.appendChild(b);
@@ -139,7 +154,7 @@ export function createMenu(
 
   function screen(title: string): HTMLElement {
     clearResize();
-    root.innerHTML = `<div class="screen-head"><button type="button" class="back" aria-label="Indietro" title="Indietro (Esc)">${BACK_ICON_SVG}</button><h1>${title}</h1></div><section></section>`;
+    root.innerHTML = `<div class="screen-head"><button type="button" class="back" aria-label="${t('back')}" title="${t('backTitle')}">${BACK_ICON_SVG}</button><h1>${title}</h1></div><section></section>`;
     root.querySelector<HTMLButtonElement>('.back')!.onclick = () => goBack(false);
     return root.querySelector('section')!;
   }
@@ -147,11 +162,11 @@ export function createMenu(
   function renderHome(): void {
     clearResize();
     viewStack = ['home'];
-    root.innerHTML = '<h1>STEPPA</h1>';
-    button(started ? 'Continua' : 'Gioca', () => resumeGame(false));
-    button('Galleria', gallery);
-    button('Comandi', () => navigateTo('controls'));
-    button('Impostazioni', () => navigateTo('options'));
+    root.innerHTML = '<h1>DOPPLER</h1>';
+    button(started ? t('resume') : t('play'), () => resumeGame(false));
+    button(t('gallery'), gallery);
+    button(t('controls'), () => navigateTo('controls'));
+    button(t('options'), () => navigateTo('options'));
   }
 
   function row(parent: HTMLElement, name: string): HTMLElement {
@@ -166,14 +181,14 @@ export function createMenu(
   }
 
   function renderControls(): void {
-    const section = screen('Comandi');
+    const section = screen(t('controls'));
     if (document.body.classList.contains('is-mobile')) {
       section.className = 'opt-list touch-help';
       const items: [string, string][] = [
-        ['Joystick sinistra', 'Muovi e sterza il pickup (o cammina a piedi)'],
-        ['Joystick destra', 'Ruota la telecamera o mira con fotocamera e video'],
-        ['☰ In alto a sinistra', 'Apre le opzioni al centro dello schermo'],
-        ['Barra in alto a destra', 'Visuale, fari, foto, video e raddrizza veicolo'],
+        [t('touchLeftTitle'), t('touchLeftDesc')],
+        [t('touchRightTitle'), t('touchRightDesc')],
+        [t('touchMenuTitle'), t('touchMenuDesc')],
+        [t('touchBarTitle'), t('touchBarDesc')],
       ];
       for (const [k, desc] of items) {
         const p = document.createElement('div');
@@ -205,39 +220,43 @@ export function createMenu(
 
     const hint = document.createElement('p');
     hint.className = 'kb-hint';
-    hint.textContent = 'Clicca un tasto evidenziato o la sua etichetta per riassegnarlo.';
+    hint.textContent = t('rebindHint');
     section.appendChild(hint);
 
     // Map currently bound code -> [actionKey, actionName]
     const boundByCode = new Map<string, [string, string]>();
     for (const [action, name] of ACTIONS) {
-      boundByCode.set(bound(action), [action, name]);
+      boundByCode.set(bound(action), [action, translateAction(action, name)]);
     }
 
     const keyEls = new Map<string, HTMLButtonElement>();
     const keyRowOf = new Map<string, number>();
 
     const startRebind = (action: string, keyEl: HTMLElement | undefined, tagEl: HTMLElement) => {
+      cancelRebind();
       keyEl?.classList.add('wait');
       tagEl.classList.add('wait');
-      hint.textContent = 'Premi il nuovo tasto (Esc per annullare)…';
+      hint.textContent = t('rebindWait');
       document.body.dataset.binding = '1';
-      addEventListener(
-        'keydown',
-        (e) => {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          delete document.body.dataset.binding;
-          if (e.code !== 'Escape') {
-            const other = ACTIONS.find(([a]) => bound(a) === e.code)?.[0];
-            if (other) settings.keys[other] = bound(action);
-            settings.keys[action] = e.code;
-            saveSettings();
-          }
-          renderControls();
-        },
-        { once: true, capture: true },
-      );
+      const onKey = (e: KeyboardEvent) => {
+        if (!e.code) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        cancelRebind();
+        if (e.code !== 'Escape') {
+          const other = ACTIONS.find(([a]) => bound(a) === e.code)?.[0];
+          if (other) settings.keys[other] = bound(action);
+          settings.keys[action] = e.code;
+          saveSettings();
+        }
+        renderControls();
+      };
+      addEventListener('keydown', onKey, true);
+      activeRebindCleanup = () => {
+        removeEventListener('keydown', onKey, true);
+        keyEl?.classList.remove('wait');
+        tagEl.classList.remove('wait');
+      };
     };
 
     // Build minimal QWERTY key rows
@@ -248,7 +267,7 @@ export function createMenu(
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'kb-key';
-        b.textContent = k.text;
+        b.textContent = k.code === 'Space' ? t('keySpace') : k.code === 'Enter' ? t('keyEnter') : k.text;
         b.style.setProperty('--u', String(k.u ?? 1));
         keyEls.set(k.code, b);
         keyRowOf.set(k.code, rIdx);
@@ -277,7 +296,7 @@ export function createMenu(
           acc += w;
         }
       }
-      entries.push({ action, name, code, top: isTop, orderX: acc });
+      entries.push({ action, name: translateAction(action, name), code, top: isTop, orderX: acc });
     }
 
     const topItems = entries.filter((e) => e.top).sort((a, b) => a.orderX - b.orderX);
@@ -366,18 +385,33 @@ export function createMenu(
       renderGroup(botPairs, false);
     };
 
-    requestAnimationFrame(drawLines);
-    const onResize = () => requestAnimationFrame(drawLines);
+    let drawRaf = requestAnimationFrame(() => {
+      drawRaf = 0;
+      drawLines();
+    });
+    const onResize = () => {
+      if (drawRaf) return;
+      drawRaf = requestAnimationFrame(() => {
+        drawRaf = 0;
+        drawLines();
+      });
+    };
     addEventListener('resize', onResize);
-    activeResizeCleanup = () => removeEventListener('resize', onResize);
+    activeResizeCleanup = () => {
+      removeEventListener('resize', onResize);
+      if (drawRaf) {
+        cancelAnimationFrame(drawRaf);
+        drawRaf = 0;
+      }
+    };
   }
 
   function renderOptions(): void {
-    const list = screen('Impostazioni');
+    const list = screen(t('options'));
     list.className = 'opt-list';
     const slider = (
       name: string,
-      key: 'volume' | 'ambientVolume' | 'sensitivity',
+      key: 'volume' | 'ambientVolume' | 'sensitivity' | 'traffic',
       min: number,
       max: number,
       fmt: (v: number) => string,
@@ -404,13 +438,15 @@ export function createMenu(
     };
 
     const pct = (v: number) => `${Math.round(v * 100)}%`;
-    slider('Volume generale', 'volume', 0, 1, pct);
-    slider('Volume ambientale', 'ambientVolume', 0, 1, pct);
-    slider('Sensibilità', 'sensitivity', 0.3, 2.5, (v) => `${v.toFixed(2)}×`);
+    slider(t('masterVolume'), 'volume', 0, 1, pct);
+    slider(t('ambientVolume'), 'ambientVolume', 0, 1, pct);
+    slider(t('sensitivity'), 'sensitivity', 0.3, 2.5, (v) => `${v.toFixed(2)}×`);
+    slider(t('traffic'), 'traffic', 0, 1, pct);
 
-    const clampedQ = Math.max(0, Math.min(QUALITY_PROFILES.length - 1, settings.quality));
+    const rawQ = Number.isFinite(settings.quality) ? Math.round(settings.quality) : 2;
+    const clampedQ = Math.max(0, Math.min(QUALITY_PROFILES.length - 1, rawQ));
     button(
-      QUALITY_PROFILES[clampedQ]!.name,
+      translateQuality(QUALITY_PROFILES[clampedQ]!.name),
       () => {
         settings.quality = (clampedQ + 1) % QUALITY_PROFILES.length;
         settings.autoQuality = false;
@@ -418,18 +454,18 @@ export function createMenu(
         saveSettings();
         renderOptions();
       },
-      row(list, 'Qualità Grafica'),
+      row(list, t('graphicsQuality')),
     );
 
     button(
-      settings.autoQuality ? 'Attiva' : 'Manuale',
+      settings.autoQuality ? t('autoOn') : t('autoManual'),
       () => {
         settings.autoQuality = !settings.autoQuality;
         onQuality(settings.quality, settings.autoQuality);
         saveSettings();
         renderOptions();
       },
-      row(list, 'Qualità Automatica'),
+      row(list, t('autoQuality')),
     );
 
     button(
@@ -439,9 +475,21 @@ export function createMenu(
         saveSettings();
         renderOptions();
       },
-      row(list, 'Unità'),
+      row(list, t('units')),
+    );
+
+    button(
+      t('languageValue'),
+      () => {
+        setLang(getLang() === 'it' ? 'en' : 'it');
+      },
+      row(list, t('language')),
     );
   }
+
+  onLangChange(() => {
+    renderView(viewStack[viewStack.length - 1] ?? 'home');
+  });
 
   renderHome();
   return {

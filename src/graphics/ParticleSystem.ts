@@ -6,7 +6,28 @@ import type { Weather } from './WeatherSystem';
 import type { WindSystem } from './WindSystem';
 
 const MAX_PARTICLES = 2200;
-const MAX_DROPLETS = 560;
+const MAX_DROPLETS = 720;
+const DROP_BUDGET_TIERS = [220, 360, 500, 620, MAX_DROPLETS] as const;
+
+export interface ParticlePlowEmitter {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly active: boolean;
+  readonly speed: number;
+}
+
+export interface ParticleSmokeEmitter {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly intensity: number;
+}
+
+export interface ParticleExtraEmitters {
+  readonly plowPoints?: readonly ParticlePlowEmitter[];
+  readonly smokePoints?: readonly ParticleSmokeEmitter[];
+}
 
 /**
  * Zero-Allocation Dense-Compacted GPU-Instanced Environmental Particle System:
@@ -44,7 +65,7 @@ export class ParticleSystem {
   private readonly dropPosVelBuf: THREE.InstancedInterleavedBuffer;
   private readonly dropColorAttr: THREE.InstancedBufferAttribute;
   private dropActiveCount = 0;
-  private dropBudget = 380;
+  private dropBudget = 500;
   private dropReplaceCursor = 0;
   private dropletEmitAcc = 0;
 
@@ -134,11 +155,12 @@ export class ParticleSystem {
         void main() {
           vec4 vCenter = viewMatrix * vec4(iPosSize.xyz, 1.0);
           float sz = iPosSize.w;
-          // Early view-space frustum cull skips trig, fog & rasterization for behind/off-screen dust & mist quads!
+          // Early FOV/zoom-safe view-space frustum cull skips trig, fog & rasterization for off-screen dust & mist quads
+          float halfSz = sz * 0.75;
           if (
-            vCenter.z > sz * 0.75 ||
-            abs(vCenter.x * projectionMatrix[0][0]) > -vCenter.z + sz ||
-            abs(vCenter.y * projectionMatrix[1][1]) > -vCenter.z + sz
+            vCenter.z > halfSz ||
+            abs(vCenter.x * projectionMatrix[0][0]) > -vCenter.z + halfSz * projectionMatrix[0][0] ||
+            abs(vCenter.y * projectionMatrix[1][1]) > -vCenter.z + halfSz * projectionMatrix[1][1]
           ) {
             vUv = uv;
             vCol = vec4(0.0);
@@ -226,10 +248,11 @@ export class ParticleSystem {
         void main() {
           vec4 vCenter = viewMatrix * vec4(iDropPosSize.xyz, 1.0);
           float sz = iDropPosSize.w;
+          float padSz = sz * 2.5;
           if (
             vCenter.z > sz * 2.0 ||
-            abs(vCenter.x * projectionMatrix[0][0]) > -vCenter.z + sz * 3.0 ||
-            abs(vCenter.y * projectionMatrix[1][1]) > -vCenter.z + sz * 3.0
+            abs(vCenter.x * projectionMatrix[0][0]) > -vCenter.z + padSz * projectionMatrix[0][0] ||
+            abs(vCenter.y * projectionMatrix[1][1]) > -vCenter.z + padSz * projectionMatrix[1][1]
           ) {
             vUv = uv;
             vCol = vec4(0.0);
@@ -238,23 +261,23 @@ export class ParticleSystem {
           }
 
           float dist = length(vCenter.xyz);
-          float alpha = iDropColor.a * smoothstep(0.6, 1.8, dist);
-          if (alpha < 0.01) {
+          float alpha = iDropColor.a * smoothstep(0.55, 1.7, dist);
+          if (alpha < 0.008) {
             vUv = uv;
             vCol = vec4(0.0);
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             return;
           }
 
-          // Align droplet quad along screen-projected velocity for realistic spray streaks & flying water beads
+          // Align microscopic spray droplets gently along screen-projected velocity
           vec3 vVel = (viewMatrix * vec4(iDropVel.xyz, 0.0)).xyz;
           float speed2D = length(vVel.xy);
           vec2 axisY = speed2D > 0.25 ? (vVel.xy / speed2D) : vec2(0.0, 1.0);
           vec2 axisX = vec2(axisY.y, -axisY.x);
-          float stretch = clamp(1.15 + speed2D * 0.14 * iDropVel.w, 1.15, 4.6);
-          vCenter.xy += axisX * (position.x * sz * 0.64) + axisY * (position.y * sz * stretch);
+          float stretch = clamp(1.0 + speed2D * 0.07 * iDropVel.w, 1.0, 2.2);
+          vCenter.xy += axisX * (position.x * sz * 0.85) + axisY * (position.y * sz * stretch);
 
-          vec3 lit = iDropColor.rgb * (tint * 0.88 + 0.32) + vec3(0.55, 0.68, 0.95) * flash * 0.4;
+          vec3 lit = iDropColor.rgb * (tint * 0.90 + 0.18) + vec3(0.55, 0.66, 0.92) * flash * 0.30;
           float fogFactor = 1.0 - exp(-pow(dist * fogDensity, 1.55));
           vCol = vec4(mix(lit, fogColor, clamp(fogFactor, 0.0, 1.0)), alpha);
           vUv = uv;
@@ -266,17 +289,17 @@ export class ParticleSystem {
         varying vec4 vCol;
         void main() {
           vec2 p = vUv * 2.0 - 1.0;
-          // Taper trailing tail slightly like a real airborne water droplet
-          float taper = mix(0.62, 1.05, smoothstep(-1.0, 0.5, p.y));
-          vec2 q = vec2(p.x / max(taper, 0.35), p.y);
-          float r2 = dot(q, q);
+          float r2 = dot(p, p);
           if (r2 > 1.0) discard;
-          float body = smoothstep(1.0, 0.18, r2);
-          // Crisp glistening specular droplet core
-          float glint = smoothstep(0.58, 0.0, dot(q - vec2(0.14, 0.20), q - vec2(0.14, 0.20))) * 0.45;
+          // Soft feathered microscopic water-mist droplet so clusters fuse into a delicate cloud
+          float radial = smoothstep(1.0, 0.0, r2);
+          float body = radial * sqrt(radial);
+          // Subtle lit water-mist sheen (luminance-scaled so wet spray never glows unnaturally at night)
+          float litLum = dot(vCol.rgb, vec3(0.299, 0.587, 0.114));
+          float sheen = smoothstep(0.55, 0.0, dot(p - vec2(0.12, 0.16), p - vec2(0.12, 0.16))) * (0.14 * litLum);
           float a = body * vCol.a;
-          if (a < 0.01) discard;
-          gl_FragColor = vec4(vCol.rgb + vec3(glint), a);
+          if (a < 0.008) discard;
+          gl_FragColor = vec4(vCol.rgb + vec3(sheen), a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -291,7 +314,7 @@ export class ParticleSystem {
   }
 
   applyQuality(profile: QualityProfile): void {
-    this.budget = Math.min(MAX_PARTICLES, profile.particleBudget);
+    this.budget = Math.max(1, Math.min(MAX_PARTICLES, profile.particleBudget));
     if (this.activeCount > this.budget) {
       this.activeCount = this.budget;
       this.geo.instanceCount = this.activeCount;
@@ -300,8 +323,7 @@ export class ParticleSystem {
     if (this.replaceCursor >= this.budget) {
       this.replaceCursor = 0;
     }
-    const dropTiers = [160, 260, 380, 480, MAX_DROPLETS] as const;
-    this.dropBudget = Math.min(MAX_DROPLETS, dropTiers[profile.level] ?? 380);
+    this.dropBudget = Math.max(1, Math.min(MAX_DROPLETS, DROP_BUDGET_TIERS[profile.level] ?? 500));
     if (this.dropActiveCount > this.dropBudget) {
       this.dropActiveCount = this.dropBudget;
       this.dropGeo.instanceCount = this.dropActiveCount;
@@ -312,21 +334,39 @@ export class ParticleSystem {
     }
   }
 
-  /** Shifts only live packed particles cleanly when floating origin rebases. */
+  /** Shifts only live packed particles cleanly when floating origin rebases (keeps GPU buffers synced even if paused). */
   shift(dx: number, dz: number): void {
     const posX = this.posX;
     const posZ = this.posZ;
+    const gpuGeo = this.gpuGeo;
     const n = this.activeCount;
     for (let i = 0; i < n; i++) {
       posX[i]! -= dx;
       posZ[i]! -= dz;
+      const o5 = i * 5;
+      gpuGeo[o5]! -= dx;
+      gpuGeo[o5 + 2]! -= dz;
+    }
+    if (n > 0) {
+      this.geoBuf.clearUpdateRanges();
+      this.geoBuf.addUpdateRange(0, n * 5);
+      this.geoBuf.needsUpdate = true;
     }
     const dPosX = this.dropPosX;
     const dPosZ = this.dropPosZ;
+    const dGpu = this.dropGpuPosVel;
     const dn = this.dropActiveCount;
     for (let i = 0; i < dn; i++) {
       dPosX[i]! -= dx;
       dPosZ[i]! -= dz;
+      const o8 = i * 8;
+      dGpu[o8]! -= dx;
+      dGpu[o8 + 2]! -= dz;
+    }
+    if (dn > 0) {
+      this.dropPosVelBuf.clearUpdateRanges();
+      this.dropPosVelBuf.addUpdateRange(0, dn * 8);
+      this.dropPosVelBuf.needsUpdate = true;
     }
     this.groundCacheValid = false;
   }
@@ -446,6 +486,7 @@ export class ParticleSystem {
     weather: Weather,
     wind: WindSystem,
     groundAt: (x: number, z: number) => number,
+    extraEmitters?: ParticleExtraEmitters,
   ): void {
     if (dt <= 0) return;
     const stepDt = dt > 0.05 ? 0.05 : dt;
@@ -461,7 +502,7 @@ export class ParticleSystem {
     const wz = this.tmpWind.z;
     const windSpeed = Math.sqrt(wx * wx + wz * wz);
 
-    // 1. Wheel dust plumes (dry dirt/field) & wet rooster-tail mist + flying water droplets (wet asphalt/dirt/field!)
+    // 1. Wheel dust plumes (dry dirt/field) & cohesive rooster-tail mist + microscopic droplet cloud (wet surfaces)
     const wetRoad = Math.min(1, Math.max(wet, rain * 1.15));
     const fwdX = telemetry.headlightDir.x;
     const fwdZ = telemetry.headlightDir.z;
@@ -477,44 +518,70 @@ export class ParticleSystem {
     const leftZ = -nfX;
 
     if (absSpeed > 1.8) {
-      const rate = (surface === 'asphalt' ? (wetRoad > 0.12 ? 36 * wetRoad : 0) : 36) * Math.min(2.4, absSpeed / 11);
-      this.wheelEmitAcc = Math.min(10, this.wheelEmitAcc + stepDt * rate * budgetScale);
+      const isWetSpray = wetRoad > 0.12;
+      const rate = isWetSpray
+        ? (surface === 'asphalt'
+            ? (44 + 30 * wetRoad) * wetRoad
+            : Math.max(32, (44 + 30 * wetRoad) * wetRoad)) * Math.min(2.1, absSpeed / 10)
+        : (surface === 'asphalt' ? 0 : 36 * Math.min(2.4, absSpeed / 11));
+      this.wheelEmitAcc = Math.min(14, this.wheelEmitAcc + stepDt * rate * budgetScale);
       while (this.wheelEmitAcc >= 1) {
         this.wheelEmitAcc -= 1;
-        // Favor rear wheels (65%) for dramatic rooster-tail visibility behind the pickup
-        const wi = Math.random() < 0.65 ? (Math.random() < 0.5 ? 2 : 3) : (Math.random() < 0.5 ? 0 : 1);
+        // Favor rear wheels (72% wet, 65% dry) for a realistic trailing rooster-tail mist cloud
+        const rearProb = isWetSpray ? 0.72 : 0.65;
+        const wi = Math.random() < rearProb ? (Math.random() < 0.5 ? 2 : 3) : (Math.random() < 0.5 ? 0 : 1);
         if (!telemetry.wheelGrounded[wi]) continue;
         const wp = telemetry.wheelWorldPos[wi]!;
         const sideSign = wi === 0 || wi === 2 ? 1 : -1;
-        const lateralJ = (Math.random() - 0.5) * 0.28;
+        const isRear = wi >= 2;
 
-        if (wetRoad > 0.15) {
+        if (isWetSpray) {
+          const lateralJ = (Math.random() - 0.5) * 0.22;
           const muddy = surface !== 'asphalt';
-          const r = muddy ? 0.32 : 0.72;
-          const g = muddy ? 0.26 : 0.77;
-          const b = muddy ? 0.19 : 0.83;
-          // Rooster-tail watery mist trails in the wake of the spinning tire
-          const carry = absSpeed * (0.28 + Math.random() * 0.26);
-          const splay = sideSign * (0.45 + Math.random() * 1.15);
+          const j = (Math.random() - 0.5) * 0.06;
+          // Soft silvery-watery mist on wet asphalt; blended muddy spray mist on wet dirt/fields
+          let r = 0.75 + j;
+          let g = 0.80 + j;
+          let b = 0.86 + j;
+          if (muddy) {
+            const mudMix = 0.52 + Math.random() * 0.18;
+            const mr = surface === 'field' ? 0.38 : 0.42;
+            const mg = surface === 'field' ? 0.31 : 0.35;
+            const mb = surface === 'field' ? 0.22 : 0.26;
+            r += (mr - r) * mudMix;
+            g += (mg - g) * mudMix;
+            b += (mb - b) * mudMix;
+          }
+          // Low-hugging translucent spray-cloud mist that expands gently and dissolves into the wake
+          const backOff = isRear ? (0.32 + Math.random() * 0.28) : (0.22 + Math.random() * 0.18);
+          const carry = absSpeed * (0.32 + Math.random() * 0.28);
+          const splay = sideSign * ((isRear ? 0.20 : 0.40) + Math.random() * (isRear ? 0.58 : 0.52));
+          const upV = (isRear ? 0.46 : 0.34) + Math.random() * (0.62 + absSpeed * 0.038);
+          const s0 = isRear ? (0.22 + wetRoad * 0.06) : (0.16 + wetRoad * 0.04);
+          const s1 = isRear
+            ? (0.78 + Math.min(0.27, absSpeed * 0.014))
+            : (0.54 + Math.min(0.20, absSpeed * 0.011));
+          const mistAlpha = (0.14 + 0.14 * Math.min(1, absSpeed / 20)) * wetRoad * (isRear ? 1.0 : 0.74);
           this.spawn(
-            wp.x + backX * 0.42 + leftX * lateralJ,
-            wp.y + 0.14 + Math.random() * 0.14,
-            wp.z + backZ * 0.42 + leftZ * lateralJ,
-            nfX * dirSign * carry + leftX * splay + wx * 0.22,
-            0.95 + Math.random() * (1.25 + absSpeed * 0.085),
-            nfZ * dirSign * carry + leftZ * splay + wz * 0.22,
-            0.34 + Math.random() * 0.36,
-            0.24 + wetRoad * 0.12,
-            1.1 + absSpeed * 0.048,
+            wp.x + backX * backOff + leftX * lateralJ,
+            wp.y + (isRear ? 0.10 : 0.08) + Math.random() * 0.12,
+            wp.z + backZ * backOff + leftZ * lateralJ,
+            nfX * dirSign * carry + leftX * splay + wx * 0.26,
+            upV,
+            nfZ * dirSign * carry + leftZ * splay + wz * 0.26,
+            0.40 + Math.random() * 0.40,
+            s0,
+            s1,
             r,
             g,
             b,
-            (0.20 + 0.20 * Math.min(1, absSpeed / 18)) * wetRoad,
-            3.6,
-            2.1,
-            0.52,
+            mistAlpha,
+            1.15,
+            2.4,
+            0.62,
           );
         } else if (surface !== 'asphalt') {
+          const lateralJ = (Math.random() - 0.5) * 0.28;
           const fieldTint = surface === 'field' ? 0.05 : 0;
           this.spawn(
             wp.x + backX * 0.3 + leftX * lateralJ,
@@ -537,45 +604,47 @@ export class ParticleSystem {
         }
       }
 
-      // 1b. Crisp airborne water droplets flung upward & backward off spinning tires on wet ground!
-      if (wetRoad > 0.10) {
-        const dropScale = this.dropBudget / 380;
-        const speedFactor = Math.min(2.8, Math.pow(absSpeed / 9.5, 1.25));
-        const dropRate = (54 + 175 * wetRoad) * speedFactor * dropScale;
-        this.dropletEmitAcc = Math.min(34, this.dropletEmitAcc + stepDt * dropRate);
+      // 1b. Dense microscopic water-droplet cloud suspended in the wet tire wake (fuses with mist plume!)
+      if (wetRoad > 0.12) {
+        const dropScale = this.dropBudget / 500;
+        const speedFactor = Math.min(2.4, Math.pow(absSpeed / 9.5, 1.15));
+        const dropRate = (95 + 265 * wetRoad) * speedFactor * dropScale;
+        this.dropletEmitAcc = Math.min(42, this.dropletEmitAcc + stepDt * dropRate);
         while (this.dropletEmitAcc >= 1) {
           this.dropletEmitAcc -= 1;
-          // 72% from rear tires (classic highway rooster-tail fountain), 28% from front wheel arches
-          const wi = Math.random() < 0.72 ? (Math.random() < 0.5 ? 2 : 3) : (Math.random() < 0.5 ? 0 : 1);
+          // 75% rear tires (cohesive highway rooster-tail mist cloud), 25% front wheel arches
+          const wi = Math.random() < 0.75 ? (Math.random() < 0.5 ? 2 : 3) : (Math.random() < 0.5 ? 0 : 1);
           if (!telemetry.wheelGrounded[wi]) continue;
           const wp = telemetry.wheelWorldPos[wi]!;
           const sideSign = wi === 0 || wi === 2 ? 1 : -1;
           const isRear = wi >= 2;
-          const treadOff = (Math.random() - 0.5) * 0.30;
-          const ejectBackOff = 0.34 + Math.random() * 0.16;
+          const treadOff = (Math.random() - 0.5) * 0.24;
+          const ejectBackOff = 0.30 + Math.random() * 0.30;
 
-          // World-space velocity: droplets keep 18%..56% of truck forward velocity (so they stream rapidly backward
-          // relative to the vehicle!), kick sharply upward in a parabolic rooster-tail arc, and fan slightly outward.
-          const carryFrac = 0.18 + Math.random() * 0.38;
+          // Tight cohesive spray cone directly behind each spinning tire contact patch
+          const carryFrac = 0.26 + Math.random() * 0.38;
           const carryV = truckSpeed * carryFrac;
-          const outwardV = sideSign * ((isRear ? 0.35 : 0.85) + Math.random() * (1.15 + absSpeed * 0.055));
-          const upV = (1.50 + Math.random() * 1.50) + absSpeed * (0.11 + Math.random() * 0.13);
+          const outwardV = sideSign * ((isRear ? 0.14 : 0.36) + Math.random() * (0.48 + absSpeed * 0.028));
+          const upV = ((isRear ? 0.78 : 0.56) + Math.random() * 0.88) + absSpeed * (0.052 + Math.random() * 0.058);
 
-          const isMudDrop = surface !== 'asphalt' && Math.random() < 0.42;
-          const dr = isMudDrop ? 0.30 : 0.86;
-          const dg = isMudDrop ? 0.23 : 0.92;
-          const db = isMudDrop ? 0.16 : 0.98;
-          const dAlpha = (isMudDrop ? 0.88 : 0.72 + Math.random() * 0.24) * Math.min(1, 0.38 + wetRoad * 0.75);
-          const dSize = 0.028 + Math.random() * 0.038;
-          const dLife = 0.28 + Math.random() * 0.36;
+          const isMudSpeck = surface !== 'asphalt' && Math.random() < 0.38;
+          const dr = isMudSpeck ? 0.32 : 0.76;
+          const dg = isMudSpeck ? 0.25 : 0.82;
+          const db = isMudSpeck ? 0.18 : 0.88;
+          const wetScale = Math.min(1, 0.35 + wetRoad * 0.72);
+          const spdAlphaScale = Math.min(1, 0.45 + absSpeed / 16);
+          const dAlpha = (isMudSpeck ? 0.34 + Math.random() * 0.18 : 0.28 + Math.random() * 0.24) * wetScale * spdAlphaScale;
+          // 2.2..4.8cm soft feathered micro-spray puffs (~55% visible core = 1.2..2.6cm -> cohesive 2.5..5.5px cloud from chase cam)
+          const dSize = 0.022 + Math.random() * 0.026;
+          const dLife = 0.32 + Math.random() * 0.38;
 
           this.spawnDroplet(
-            wp.x + backX * ejectBackOff + leftX * (sideSign * 0.04 + treadOff),
-            wp.y + 0.06 + Math.random() * 0.18,
-            wp.z + backZ * ejectBackOff + leftZ * (sideSign * 0.04 + treadOff),
-            nfX * carryV + leftX * outwardV + wx * 0.18 + (Math.random() - 0.5) * 0.9,
+            wp.x + backX * ejectBackOff + leftX * (sideSign * 0.02 + treadOff),
+            wp.y + 0.04 + Math.random() * 0.16,
+            wp.z + backZ * ejectBackOff + leftZ * (sideSign * 0.02 + treadOff),
+            nfX * carryV + leftX * outwardV + wx * 0.24 + (Math.random() - 0.5) * 0.55,
             upV,
-            nfZ * carryV + leftZ * outwardV + wz * 0.18 + (Math.random() - 0.5) * 0.9,
+            nfZ * carryV + leftZ * outwardV + wz * 0.24 + (Math.random() - 0.5) * 0.55,
             dLife,
             dSize,
             dr,
@@ -680,6 +749,108 @@ export class ParticleSystem {
       }
     }
 
+    // 5. Optional external world emitters (working tractor plow dust/clods & tornado-damaged vehicle smoke)
+    if (extraEmitters !== undefined) {
+      const extScale = Math.min(1.3, budgetScale);
+      const plowPoints = extraEmitters.plowPoints;
+      if (plowPoints !== undefined) {
+        const isDampSoil = wetRoad > 0.25;
+        for (let pi = 0; pi < plowPoints.length; pi++) {
+          const p = plowPoints[pi]!;
+          if (!p.active || p.speed < 0.35) continue;
+          const dx = p.x - truckPos.x;
+          const dz = p.z - truckPos.z;
+          if (dx * dx + dz * dz > 240 * 240) continue;
+          const spdF = Math.min(2.2, p.speed / 3.5);
+          const expected = (isDampSoil ? 11 : 16) * spdF * extScale * stepDt;
+          const whole = expected | 0;
+          let count = whole + (Math.random() < expected - whole ? 1 : 0);
+          if (count > 3) count = 3;
+          for (let k = 0; k < count; k++) {
+            const j = (Math.random() - 0.5) * 0.08;
+            if (isDampSoil) {
+              // Damp dark soil clods & low earthy mist when plowing wet ground
+              this.spawn(
+                p.x + (Math.random() - 0.5) * 1.4,
+                p.y + 0.12 + Math.random() * 0.18,
+                p.z + (Math.random() - 0.5) * 1.4,
+                (Math.random() - 0.5) * 1.1 + wx * 0.22,
+                0.35 + Math.random() * 0.55,
+                (Math.random() - 0.5) * 1.1 + wz * 0.22,
+                0.55 + Math.random() * 0.45,
+                0.28 + Math.random() * 0.12,
+                0.95 + Math.random() * 0.35,
+                0.27 + j,
+                0.22 + j * 0.8,
+                0.16 + j * 0.6,
+                0.18 + 0.10 * wetRoad,
+                2.6,
+                1.9,
+                0.42,
+              );
+            } else {
+              // Subtle low golden-brown tilled soil-dust puffs behind working tractor plows
+              this.spawn(
+                p.x + (Math.random() - 0.5) * 1.45,
+                p.y + 0.14 + Math.random() * 0.22,
+                p.z + (Math.random() - 0.5) * 1.45,
+                (Math.random() - 0.5) * 1.15 + wx * 0.30,
+                0.45 + Math.random() * 0.75,
+                (Math.random() - 0.5) * 1.15 + wz * 0.30,
+                1.05 + Math.random() * 0.85,
+                0.42 + Math.random() * 0.18,
+                1.65 + Math.random() * 0.70,
+                0.52 + j,
+                0.41 + j * 0.75,
+                0.26 + j * 0.45,
+                0.22 * (1 - wetRoad * 0.55),
+                -0.18,
+                1.45,
+                0.78,
+              );
+            }
+          }
+        }
+      }
+
+      const smokePoints = extraEmitters.smokePoints;
+      if (smokePoints !== undefined) {
+        for (let si = 0; si < smokePoints.length; si++) {
+          const s = smokePoints[si]!;
+          if (s.intensity <= 0.02) continue;
+          const dx = s.x - truckPos.x;
+          const dz = s.z - truckPos.z;
+          if (dx * dx + dz * dz > 280 * 280) continue;
+          const inten = s.intensity > 1.5 ? 1.5 : s.intensity;
+          const expected = (6 + 14 * inten) * extScale * stepDt;
+          const whole = expected | 0;
+          let count = whole + (Math.random() < expected - whole ? 1 : 0);
+          if (count > 3) count = 3;
+          for (let k = 0; k < count; k++) {
+            const shade = 0.11 + (1 - Math.min(1, inten)) * 0.12 + Math.random() * 0.08;
+            this.spawn(
+              s.x + (Math.random() - 0.5) * 0.42,
+              s.y + 0.10 + Math.random() * 0.20,
+              s.z + (Math.random() - 0.5) * 0.42,
+              (Math.random() - 0.5) * 0.65 + wx * 0.25,
+              1.35 + Math.random() * (0.95 + inten * 0.65),
+              (Math.random() - 0.5) * 0.65 + wz * 0.25,
+              1.35 + Math.random() * (1.1 + inten * 0.4),
+              0.26 + Math.random() * 0.14,
+              1.55 + Math.random() * (0.85 + inten * 0.45),
+              shade,
+              shade * 0.98,
+              shade * 0.96,
+              Math.min(0.58, 0.24 + inten * 0.24),
+              -0.85,
+              1.1,
+              0.68,
+            );
+          }
+        }
+      }
+    }
+
     // Integrate only dense active particles [0, activeCount) with O(1) swap-remove on expiry
     const posX = this.posX;
     const posY = this.posY;
@@ -778,10 +949,13 @@ export class ParticleSystem {
       gpuGeo[o5 + 4] = rAngle;
 
       const o4 = i * 4;
-      gpuColorU8[o4] = (colR[i]! * 255 + 0.5) | 0;
-      gpuColorU8[o4 + 1] = (colG[i]! * 255 + 0.5) | 0;
-      gpuColorU8[o4 + 2] = (colB[i]! * 255 + 0.5) | 0;
+      const rByte = (colR[i]! * 255 + 0.5) | 0;
+      const gByte = (colG[i]! * 255 + 0.5) | 0;
+      const bByte = (colB[i]! * 255 + 0.5) | 0;
       const aByte = (envAlpha * 255 + 0.5) | 0;
+      gpuColorU8[o4] = rByte > 255 ? 255 : rByte < 0 ? 0 : rByte;
+      gpuColorU8[o4 + 1] = gByte > 255 ? 255 : gByte < 0 ? 0 : gByte;
+      gpuColorU8[o4 + 2] = bByte > 255 ? 255 : bByte < 0 ? 0 : bByte;
       gpuColorU8[o4 + 3] = aByte > 255 ? 255 : aByte < 0 ? 0 : aByte;
 
       i++;
@@ -801,7 +975,7 @@ export class ParticleSystem {
       this.attrColor.needsUpdate = true;
     }
 
-    // Integrate compact airborne water-droplet pool (parabolic tire rooster-tail arcs, O(1) swap-remove)
+    // Integrate compact microscopic water-droplet cloud pool (suspended aerosol wake, O(1) swap-remove)
     let dn = this.dropActiveCount;
     if (dn > 0) {
       const dPosX = this.dropPosX;
@@ -820,9 +994,10 @@ export class ParticleSystem {
       const dGpu = this.dropGpuPosVel;
       const dGpuCol = this.dropGpuColorU8;
       const floorY = truckPos.y - 2.2;
-      const dropDamp = 1 / (1 + 1.15 * stepDt);
-      const dropWindDt = stepDt * 0.45;
-      const gravDt = 11.4 * stepDt;
+      // Higher air drag & lighter effective gravity keep micro-droplets hovering in a cohesive dissolving mist cloud
+      const dropDamp = 1 / (1 + 2.35 * stepDt);
+      const dropWindDt = stepDt * 0.85;
+      const gravDt = 5.6 * stepDt;
 
       let di = 0;
       while (di < dn) {
@@ -865,18 +1040,19 @@ export class ParticleSystem {
         dPosY[di] = py;
         dPosZ[di] = pz;
 
-        // Crisp pop-in right out of tire tread, natural fade as droplet disperses
-        const fade = (u < 0.12 ? u / 0.12 : 1.0) * (1.0 - u * u);
+        // Smooth soft (1 - u)^2 evaporation dissolve in the trailing wake
+        const oneMinusU = 1.0 - u;
+        const fade = (u < 0.10 ? u * 10.0 : 1.0) * oneMinusU * oneMinusU;
         const alpha = fade * dBaseAlpha[di]!;
         const o8 = di * 8;
         dGpu[o8] = px;
         dGpu[o8 + 1] = py;
         dGpu[o8 + 2] = pz;
-        dGpu[o8 + 3] = dSize[di]! * (1.0 - u * 0.25);
-        // Velocity relative to truck gives crisp trailing spray streaks when moving fast!
-        dGpu[o8 + 4] = vx - nfX * truckSpeed * 0.55;
+        dGpu[o8 + 3] = dSize[di]! * (1.0 + u * 0.28);
+        // Subtle relative velocity vector for delicate stretch in fast wake
+        dGpu[o8 + 4] = vx - nfX * truckSpeed * 0.45;
         dGpu[o8 + 5] = vy;
-        dGpu[o8 + 6] = vz - nfZ * truckSpeed * 0.55;
+        dGpu[o8 + 6] = vz - nfZ * truckSpeed * 0.45;
         dGpu[o8 + 7] = 1.0;
 
         const o4 = di * 4;

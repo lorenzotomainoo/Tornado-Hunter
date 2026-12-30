@@ -37,6 +37,7 @@ const WHEEL_MOUNTS = [
 const BODY_Y_OFFSET = -0.86;
 const WHEEL_RADIUS = RADIUS - 0.005; // 0.475 core + 0.005 3D tread lugs = 0.480 exact match to Rapier3D RADIUS
 const WHEEL_WIDTH = 0.35;
+const GEAR_LABELS = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8'] as const;
 
 // =====================================================================
 // 1. TEXTURE PROCEDURALI DEL MODELLO PICKUP (MICRO-GRANA & SPALLA PNEUMATICO)
@@ -455,6 +456,8 @@ export function createTruck(scene: THREE.Scene) {
   const rearAxleMesh = new THREE.Mesh(rearAxleGeo, satinCharcoalTrim);
   rearAxleMesh.castShadow = false;
   rearAxleMesh.receiveShadow = true;
+  rearAxleMesh.matrixAutoUpdate = false;
+  rearAxleMesh.updateMatrix();
   rearAxleGroup.add(rearAxleMesh);
 
   // Bracci sospensione anteriore & ammortizzatori coilover
@@ -714,12 +717,14 @@ export function createTruck(scene: THREE.Scene) {
   pCtx.font = '700 54px system-ui, sans-serif';
   pCtx.textAlign = 'center';
   pCtx.textBaseline = 'middle';
-  pCtx.fillText('STEPPA', 128, 52);
+  pCtx.fillText('DOPPLER', 128, 52);
   const plateTex = new THREE.CanvasTexture(plateCanvas);
   plateTex.colorSpace = THREE.SRGBColorSpace;
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.15), new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.4 }));
   plate.position.set(0, 0.67 + BODY_Y_OFFSET, -2.795);
   plate.rotation.y = Math.PI;
+  plate.matrixAutoUpdate = false;
+  plate.updateMatrix();
   bodySuspension.add(plate);
 
   // Panel gaps (hood, doors, fuel flap) and window weatherstrips
@@ -756,6 +761,8 @@ export function createTruck(scene: THREE.Scene) {
   );
   contact.rotation.x = -Math.PI / 2;
   contact.position.y = -REST - RADIUS + 0.035;
+  contact.matrixAutoUpdate = false;
+  contact.updateMatrix();
   root.add(contact);
 
   // Finalizza tutti i batch statici dentro bodySuspension (1 mesh per materiale!)
@@ -766,6 +773,8 @@ export function createTruck(scene: THREE.Scene) {
     bodyMeshes.push(mesh);
     mesh.castShadow = entry.castShadow;
     mesh.receiveShadow = !NO_RECEIVE_SHADOW_MATS.has(mat);
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     bodySuspension.add(mesh);
   }
 
@@ -800,6 +809,8 @@ export function createTruck(scene: THREE.Scene) {
     const armMesh = new THREE.Mesh(armGeo, glossPianoBlack);
     armMesh.castShadow = false;
     armMesh.receiveShadow = false;
+    armMesh.matrixAutoUpdate = false;
+    armMesh.updateMatrix();
     pivot.add(armMesh);
 
     // Perno protettivo + spazzola aerodinamica frameless "beam blade" + labbro in gomma (batched -> 1 draw call, 0 shadow bloat!)
@@ -820,6 +831,8 @@ export function createTruck(scene: THREE.Scene) {
     const bladeMesh = new THREE.Mesh(bladeGeo, wiperRubberMat);
     bladeMesh.castShadow = false;
     bladeMesh.receiveShadow = false;
+    bladeMesh.matrixAutoUpdate = false;
+    bladeMesh.updateMatrix();
     pivot.add(bladeMesh);
 
     return pivot;
@@ -867,6 +880,8 @@ export function createTruck(scene: THREE.Scene) {
   // Posizionato sopra il piantone sterzo e inclinato verso gli occhi del guidatore: 100% leggibile in Cab View!
   gaugePanel.position.set(0.40, 1.472 + BODY_Y_OFFSET, 0.675);
   gaugePanel.rotation.set(-0.22, Math.PI, 0);
+  gaugePanel.matrixAutoUpdate = false;
+  gaugePanel.updateMatrix();
   bodySuspension.add(gaugePanel);
 
   // Offscreen static dial backdrop cache (rebuilt ONLY when mph or lightsOn changes -> ~10x faster cab updates!)
@@ -1167,6 +1182,8 @@ export function createTruck(scene: THREE.Scene) {
   const beamMesh = new THREE.Mesh(mergeAndDispose(beamParts), beamMat);
   beamMesh.renderOrder = 3;
   beamMesh.visible = false;
+  beamMesh.matrixAutoUpdate = false;
+  beamMesh.updateMatrix();
   bodySuspension.add(beamMesh);
 
   // =================================================================
@@ -1292,18 +1309,26 @@ export function createTruck(scene: THREE.Scene) {
     const tireMesh = new THREE.Mesh(geos.tire, tireRubberMat);
     tireMesh.castShadow = true;
     tireMesh.receiveShadow = true;
+    tireMesh.matrixAutoUpdate = false;
+    tireMesh.updateMatrix();
     const rimMesh = new THREE.Mesh(geos.rim, brushedGunmetal);
     rimMesh.castShadow = false;
     rimMesh.receiveShadow = true;
+    rimMesh.matrixAutoUpdate = false;
+    rimMesh.updateMatrix();
     const metalMesh = new THREE.Mesh(geos.metal, brushedGunmetal);
     metalMesh.castShadow = false;
     metalMesh.receiveShadow = false;
+    metalMesh.matrixAutoUpdate = false;
+    metalMesh.updateMatrix();
     spin.add(tireMesh, rimMesh, metalMesh);
 
     // Pinza freno sportiva rossa fissa (sterza con la ruota ma NON ruota col battistrada!)
     const caliper = new THREE.Mesh(caliperGeo, caliperCrimsonMat);
     caliper.position.set(-outSign * 0.035, 0.05, -0.155);
     caliper.name = spec.isLeft ? 'Brake_Caliper_L' : 'Brake_Caliper_R';
+    caliper.matrixAutoUpdate = false;
+    caliper.updateMatrix();
     mount.add(caliper);
 
     return { mount, spin, spec };
@@ -1409,6 +1434,7 @@ export function createTruck(scene: THREE.Scene) {
     // 1. Sterzata ruote anteriori + rotazione 4 ruote + sospensioni verticali Rapier3D
     const wheelSpeed = state.grounded ? state.speed : controls.throttle * 12;
     wheelAngle += (wheelSpeed / WHEEL_RADIUS) * dt;
+    if (wheelAngle > 6283.185 || wheelAngle < -6283.185) wheelAngle %= 6283.185;
     let rearLeftY = -REST;
     let rearRightY = -REST;
 
@@ -1547,7 +1573,7 @@ export function createTruck(scene: THREE.Scene) {
     for (let i = 0; i < wheelNodes.length; i++) {
       const node = wheelNodes[i]!;
       telemetry.wheelWorldPos[i]!
-        .set(node.spec.x, node.mount.position.y - WHEEL_RADIUS + 0.06, node.spec.z)
+        .set(node.mount.position.x, node.mount.position.y - WHEEL_RADIUS + 0.06, node.spec.z)
         .applyMatrix4(root.matrixWorld);
     }
 
@@ -1564,12 +1590,13 @@ export function createTruck(scene: THREE.Scene) {
 
     if (inCab || shownSpeedVal < 0) {
       const absSpd = Math.abs(state.speed);
+      const gearIdx = Math.max(0, Math.min(GEAR_LABELS.length - 1, (engineInfo?.gear ?? 1) - 1));
       const gearText =
         state.speed < -0.5
           ? 'R'
           : absSpd < 0.35 && Math.abs(controls.throttle) < 0.05
           ? 'P'
-          : `D${engineInfo?.gear ?? 1}`;
+          : GEAR_LABELS[gearIdx]!;
       const rpmNorm = engineInfo ? engineInfo.rpm : THREE.MathUtils.clamp(0.11 + (absSpd % 10) * 0.075, 0.1, 0.95);
       drawGauges(state.speed, rpmNorm, gearText, lightsOn, telemetry.wiperActive, dt, inCab);
     }

@@ -1,3 +1,5 @@
+import { onLangChange, t } from '../core/i18n';
+
 export interface TouchActions {
   onPause: () => void;
   onCycleView: () => void;
@@ -101,9 +103,17 @@ function bindJoystick(
   };
 
   const release = () => {
+    const prevId = pointerId;
     pointerId = null;
-    zone.classList.remove('active');
-    knob.style.transform = 'translate3d(0, 0, 0)';
+    if (prevId !== null) {
+      try {
+        if (zone.hasPointerCapture(prevId)) zone.releasePointerCapture(prevId);
+      } catch {
+        /* ignore synthetic pointer */
+      }
+      zone.classList.remove('active');
+      knob.style.transform = 'translate3d(0, 0, 0)';
+    }
     onMove(0, 0);
   };
 
@@ -134,12 +144,15 @@ function bindJoystick(
   });
 
   const end = (e: PointerEvent) => {
-    if (e.pointerId !== pointerId) return;
+    if (pointerId === null || e.pointerId !== pointerId) return;
     release();
   };
   zone.addEventListener('pointerup', end);
   zone.addEventListener('pointercancel', end);
   zone.addEventListener('lostpointercapture', end);
+  // Global fallback guarantees a lifted/canceled finger outside the zone never leaves a joystick stuck
+  window.addEventListener('pointerup', end, { passive: true });
+  window.addEventListener('pointercancel', end, { passive: true });
 
   return { reset: release };
 }
@@ -206,39 +219,65 @@ export function createTouchControls(actions: TouchActions): TouchController {
     actions.onUserInteract?.();
   }
 
+  function syncTouchLabels(): void {
+    if (!root) return;
+    const setAttr = (sel: string, aria: string, title?: string) => {
+      const el = root!.querySelector<HTMLElement>(sel);
+      if (!el) return;
+      el.setAttribute('aria-label', aria);
+      if (title !== undefined) el.title = title;
+    };
+    setAttr('[data-act="pause"]', t('tcOptions'), t('tcOptionsShort'));
+    setAttr('[data-act="view"]', t('tcView'), t('tcViewShort'));
+    setAttr('[data-act="lights"]', t('tcLights'), t('tcLights'));
+    setAttr('[data-act="photo"]', t('tcPhoto'), t('tcPhoto'));
+    setAttr('[data-act="video"]', t('tcVideo'), t('tcVideo'));
+    setAttr('[data-act="reset"]', t('tcReset'), t('tcResetShort'));
+    setAttr('[data-act="zoom-out"]', t('tcZoomOut'));
+    setAttr('[data-act="zoom-in"]', t('tcZoomIn'));
+    setAttr('[data-act="mount"]', t('tcMount'), t('tcMountShort'));
+    setAttr('[data-act="wipe"]', t('tcWipe'), t('tcWipeShort'));
+    setAttr('[data-act="close-finder"]', t('tcClose'), t('tcCloseShort'));
+    setAttr('.tc-joy-left', t('tcJoyDrive'));
+    setAttr('.tc-capture', t('tcCapture'));
+    setAttr('.tc-joy-right', t('tcJoyLook'));
+  }
+
+  onLangChange(syncTouchLabels);
+
   function mountDom(): void {
     if (root) return;
     root = document.createElement('div');
     root.id = 'touch-ui';
     root.hidden = true;
     root.innerHTML = `
-      <button type="button" class="tc-btn tc-hamburger" data-act="pause" aria-label="Apri opzioni" title="Opzioni">${ICONS.menu}</button>
+      <button type="button" class="tc-btn tc-hamburger" data-act="pause" aria-label="${t('tcOptions')}" title="${t('tcOptionsShort')}">${ICONS.menu}</button>
 
       <div class="tc-top">
         <div class="tc-bar tc-drive-bar">
-          <button type="button" class="tc-btn" data-act="view" aria-label="Cambia visuale" title="Visuale">${ICONS.view}</button>
-          <button type="button" class="tc-btn" data-act="lights" aria-label="Fari" title="Fari">${ICONS.lights}</button>
-          <button type="button" class="tc-btn" data-act="photo" aria-label="Foto" title="Foto">${ICONS.photo}</button>
-          <button type="button" class="tc-btn" data-act="video" aria-label="Video" title="Video">${ICONS.video}</button>
-          <button type="button" class="tc-btn" data-act="reset" aria-label="Raddrizza veicolo" title="Raddrizza">${ICONS.reset}</button>
+          <button type="button" class="tc-btn" data-act="view" aria-label="${t('tcView')}" title="${t('tcViewShort')}">${ICONS.view}</button>
+          <button type="button" class="tc-btn" data-act="lights" aria-label="${t('tcLights')}" title="${t('tcLights')}">${ICONS.lights}</button>
+          <button type="button" class="tc-btn" data-act="photo" aria-label="${t('tcPhoto')}" title="${t('tcPhoto')}">${ICONS.photo}</button>
+          <button type="button" class="tc-btn" data-act="video" aria-label="${t('tcVideo')}" title="${t('tcVideo')}">${ICONS.video}</button>
+          <button type="button" class="tc-btn" data-act="reset" aria-label="${t('tcReset')}" title="${t('tcResetShort')}">${ICONS.reset}</button>
         </div>
         <div class="tc-bar tc-finder-bar" hidden>
-          <button type="button" class="tc-pill" data-act="zoom-out" aria-label="Zoom indietro">−</button>
-          <button type="button" class="tc-pill" data-act="zoom-in" aria-label="Zoom avanti">+</button>
-          <button type="button" class="tc-btn" data-act="mount" aria-label="Cambia supporto" title="Supporto">${ICONS.mount}</button>
-          <button type="button" class="tc-btn" data-act="wipe" aria-label="Pulisci lente" title="Pulisci">${ICONS.wipe}</button>
-          <button type="button" class="tc-btn tc-close" data-act="close-finder" aria-label="Chiudi fotocamera" title="Chiudi">${ICONS.close}</button>
+          <button type="button" class="tc-pill" data-act="zoom-out" aria-label="${t('tcZoomOut')}">−</button>
+          <button type="button" class="tc-pill" data-act="zoom-in" aria-label="${t('tcZoomIn')}">+</button>
+          <button type="button" class="tc-btn" data-act="mount" aria-label="${t('tcMount')}" title="${t('tcMountShort')}">${ICONS.mount}</button>
+          <button type="button" class="tc-btn" data-act="wipe" aria-label="${t('tcWipe')}" title="${t('tcWipeShort')}">${ICONS.wipe}</button>
+          <button type="button" class="tc-btn tc-close" data-act="close-finder" aria-label="${t('tcClose')}" title="${t('tcCloseShort')}">${ICONS.close}</button>
         </div>
       </div>
 
-      <div class="tc-joy tc-joy-left" aria-label="Joystick guida">
+      <div class="tc-joy tc-joy-left" aria-label="${t('tcJoyDrive')}">
         <div class="tc-joy-ring"></div>
         <div class="tc-joy-knob"></div>
       </div>
 
       <div class="tc-right-pad">
-        <button type="button" class="tc-capture" aria-label="Scatta o registra" hidden><i></i></button>
-        <div class="tc-joy tc-joy-right" aria-label="Joystick visuale">
+        <button type="button" class="tc-capture" aria-label="${t('tcCapture')}" hidden><i></i></button>
+        <div class="tc-joy tc-joy-right" aria-label="${t('tcJoyLook')}">
           <div class="tc-joy-ring"></div>
           <div class="tc-joy-knob"></div>
         </div>
@@ -368,6 +407,10 @@ export function createTouchControls(actions: TouchActions): TouchController {
     { passive: true },
   );
   addEventListener('blur', resetInputs);
+  addEventListener('pagehide', resetInputs);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) resetInputs();
+  });
 
   function sync(state: TouchSyncState): void {
     if (!enabled || !root) return;
@@ -379,7 +422,8 @@ export function createTouchControls(actions: TouchActions): TouchController {
     }
     if (!shouldShow) return;
 
-    if (state.finderOpen !== lastFinderOpen) {
+    const finderOpenChanged = state.finderOpen !== lastFinderOpen;
+    if (finderOpenChanged) {
       lastFinderOpen = state.finderOpen;
       if (driveBar) driveBar.hidden = state.finderOpen;
       if (finderBar) finderBar.hidden = !state.finderOpen;
@@ -388,7 +432,7 @@ export function createTouchControls(actions: TouchActions): TouchController {
       root.classList.toggle('finder-open', state.finderOpen);
     }
 
-    if (state.finderMode !== lastFinderMode || state.recording !== lastRecording) {
+    if (finderOpenChanged || state.finderMode !== lastFinderMode || state.recording !== lastRecording) {
       lastFinderMode = state.finderMode;
       lastRecording = state.recording;
       btnPhoto?.classList.toggle('on', state.finderOpen && state.finderMode === 'photo');

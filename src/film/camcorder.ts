@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { audio, playShutterSound } from '../audio/audio';
+import { t } from '../core/i18n';
 import { bound, settings } from '../core/settings';
 import type { createTornado } from '../tornado/tornado';
 import type { Weather } from '../weather/state';
 import { createGallery } from './gallery';
 import { createViewfinder, type CameraMode } from './viewfinder';
 
-const MOUNTS = ['Mano', 'Cruscotto', 'A piedi'] as const;
+const MOUNT_KEYS = ['mountHand', 'mountDash', 'mountFoot'] as const;
 const SAMPLE_HEIGHTS = [20, 130, 260, 400] as const;
 const VIDEO_STARS = [15, 35, 60, 100] as const;
 const PHOTO_STARS = [40, 110, 210, 340] as const;
@@ -134,13 +135,21 @@ export function createCamcorder(
 
   function stop(): void {
     if (!recorder) return;
-    recorder.stop();
+    const rec = recorder;
     recorder = null;
+    if (rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        /* ignore invalid state */
+      }
+    }
   }
 
   function record(): void {
     if (recorder) return stop();
     if (battery <= 0) return;
+    if (typeof MediaRecorder === 'undefined' || typeof renderer.domElement.captureStream !== 'function') return;
     // Prefer crisp high-bitrate hardware/fast H.264/VP8 over slow blurry software VP9!
     const type = [
       'video/mp4;codecs=avc1.640028,mp4a.40.2',
@@ -148,15 +157,33 @@ export function createCamcorder(
       'video/webm;codecs=vp8,opus',
       'video/webm;codecs=vp9,opus',
       'video/webm',
-    ].find((t) => MediaRecorder.isTypeSupported(t));
-    const stream = renderer.domElement.captureStream(60);
-    audio().tape.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+    ].find((mime) => MediaRecorder.isTypeSupported(mime));
+    let stream: MediaStream;
+    try {
+      stream = renderer.domElement.captureStream(60);
+    } catch {
+      return;
+    }
+    const stopVideoTracks = () => {
+      // Stop canvas video capture tracks immediately so captureStream(60) doesn't keep encoding in background!
+      // (Leave audio tracks untouched since they belong to the shared audio().tape MediaStream.)
+      stream.getVideoTracks().forEach((tr) => tr.stop());
+    };
+    const aud = audio();
+    if (aud.ctx.state !== 'running') void aud.ctx.resume().catch(() => {});
+    aud.tape.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
     const recOpts: MediaRecorderOptions = {
       videoBitsPerSecond: 20_000_000,
       audioBitsPerSecond: 192_000,
     };
     if (type) recOpts.mimeType = type;
-    const rec = new MediaRecorder(stream, recOpts);
+    let rec: MediaRecorder;
+    try {
+      rec = new MediaRecorder(stream, recOpts);
+    } catch {
+      stopVideoTracks();
+      return;
+    }
     const chunks: Blob[] = [];
     seconds = 0;
     score = 0;
@@ -164,10 +191,14 @@ export function createCamcorder(
     rec.ondataavailable = (e) => {
       if (e.data.size > 0) chunks.push(e.data);
     };
+    rec.onerror = () => {
+      stopVideoTracks();
+      if (recorder === rec) recorder = null;
+    };
     rec.onstop = () => {
-      // Stop canvas video capture tracks immediately so captureStream(60) doesn't keep encoding in background!
-      // (Leave audio tracks untouched since they belong to the shared audio().tape MediaStream.)
-      stream.getVideoTracks().forEach((t) => t.stop());
+      stopVideoTracks();
+      if (recorder === rec) recorder = null;
+      if (chunks.length === 0) return;
       const rate = score / Math.max(seconds, 3);
       const stars = countStars(rate, VIDEO_STARS);
       const savedSeconds = Math.max(1, Math.round(seconds));
@@ -184,11 +215,16 @@ export function createCamcorder(
           label: savedLabel,
           blob: new Blob(chunks, { type: outMime }),
         })
-        .then(() => onNotify?.('Video salvato in galleria', 2000));
+        .then(() => onNotify?.(t('videoSaved'), 2000))
+        .catch(() => {});
     };
     // 250ms timeslice prevents bitrate starvation & keyframe blurring on short clips
-    rec.start(250);
-    recorder = rec;
+    try {
+      rec.start(250);
+      recorder = rec;
+    } catch {
+      stopVideoTracks();
+    }
   }
 
   function takePhoto(): void {
@@ -231,7 +267,7 @@ export function createCamcorder(
   }
 
   function nextMount(truck: THREE.Object3D): void {
-    mount = (mount + 1) % MOUNTS.length;
+    mount = (mount + 1) % MOUNT_KEYS.length;
     if (mount === 1) {
       yaw = 0;
       pitch = 0;
@@ -259,7 +295,7 @@ export function createCamcorder(
   addEventListener(
     'mousemove',
     (e) => {
-      if (!up || (e.isTrusted && !document.pointerLockElement)) return;
+      if (!up || gallery.open || (e.isTrusted && !document.pointerLockElement)) return;
       look(e.movementX, e.movementY);
     },
     { passive: true },
@@ -267,13 +303,13 @@ export function createCamcorder(
   addEventListener(
     'wheel',
     (e) => {
-      if (!up || (e.isTrusted && !document.pointerLockElement)) return;
+      if (!up || gallery.open || (e.isTrusted && !document.pointerLockElement)) return;
       zoomStep(e.deltaY);
     },
     { passive: true },
   );
   addEventListener('mousedown', (e) => {
-    if (!up || e.button !== 0) return;
+    if (!up || gallery.open || e.button !== 0) return;
     if (e.isTrusted && !document.pointerLockElement) return;
     if (mode === 'photo') takePhoto();
     else record();
@@ -288,7 +324,7 @@ export function createCamcorder(
     hunting: false,
     roll: 0,
     points: 0,
-    mount: MOUNTS[0] as string,
+    mount: t(MOUNT_KEYS[0]) as string,
   };
 
   function computeFrameQuality(camera: THREE.PerspectiveCamera): number {
@@ -413,7 +449,7 @@ export function createCamcorder(
     finderState.hunting = focus > 0.14;
     finderState.roll = euler.z;
     finderState.points = score;
-    finderState.mount = MOUNTS[mount]!;
+    finderState.mount = t(MOUNT_KEYS[mount]!);
     finder.update(finderState);
   }
 
@@ -445,32 +481,42 @@ export function createCamcorder(
     // Capture 100% lossless full-resolution PNG synchronously before WebGL swaps backbuffer!
     if (pendingPhoto) {
       pendingPhoto = false;
-      const savedScore = lastPhotoScore;
-      const savedLabel = tornado.label;
-      const stars = countStars(savedScore, PHOTO_STARS);
-      const snap = document.createElement('canvas');
-      snap.width = renderer.domElement.width;
-      snap.height = renderer.domElement.height;
-      const sCtx = snap.getContext('2d');
-      if (sCtx) {
-        sCtx.drawImage(renderer.domElement, 0, 0);
-        snap.toBlob(
-          (blob) => {
-            if (!blob) return;
-            void gallery
-              .save({
-                id: Date.now(),
-                kind: 'photo',
-                score: savedScore,
-                stars,
-                seconds: 0,
-                label: savedLabel,
-                blob,
-              })
-              .then(() => onNotify?.('Foto salvata in galleria', 2000));
-          },
-          'image/png',
-        );
+      const cw = renderer.domElement.width;
+      const ch = renderer.domElement.height;
+      if (cw > 0 && ch > 0) {
+        const savedScore = lastPhotoScore;
+        const savedLabel = tornado.label;
+        const stars = countStars(savedScore, PHOTO_STARS);
+        const snap = document.createElement('canvas');
+        snap.width = cw;
+        snap.height = ch;
+        const sCtx = snap.getContext('2d');
+        if (sCtx) {
+          sCtx.drawImage(renderer.domElement, 0, 0);
+          snap.toBlob(
+            (blob) => {
+              snap.width = 0;
+              snap.height = 0;
+              if (!blob) return;
+              void gallery
+                .save({
+                  id: Date.now(),
+                  kind: 'photo',
+                  score: savedScore,
+                  stars,
+                  seconds: 0,
+                  label: savedLabel,
+                  blob,
+                })
+                .then(() => onNotify?.(t('photoSaved'), 2000))
+                .catch(() => {});
+            },
+            'image/png',
+          );
+        } else {
+          snap.width = 0;
+          snap.height = 0;
+        }
       }
     }
   }

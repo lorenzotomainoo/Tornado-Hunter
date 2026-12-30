@@ -1,3 +1,5 @@
+import { syncStaticDomLanguage, t } from '../core/i18n';
+
 export interface LoaderController {
   setTarget(pct: number, message: string): void;
   tick(dt: number): void;
@@ -7,11 +9,12 @@ export interface LoaderController {
 }
 
 /**
- * Minimal atmospheric loading screen matching the STEPPA pause menu aesthetic.
+ * Minimal atmospheric loading screen matching the DOPPLER pause menu aesthetic.
  * Covers localStorage/IndexedDB transfer, Rapier3D WASM init, PBR/glTF asset loading,
  * terrain chunk generation, vegetation worker sync, and initial WebGL2 shader warm-up.
  */
 export function createLoader(): LoaderController {
+  syncStaticDomLanguage();
   const root = document.getElementById('loader');
   const fill = document.getElementById('ld-fill');
   const msg = document.getElementById('ld-msg');
@@ -23,7 +26,7 @@ export function createLoader(): LoaderController {
   let finishing = false;
   let holdUntil = 0;
   let lastTickMs = performance.now();
-  let currentMsg = 'Caricamento dati locali…';
+  let currentMsg = t('loadInit');
   let lastWidthQ = -1;
   let lastPctInt = -1;
   let lastPaintedMsg = '';
@@ -67,7 +70,8 @@ export function createLoader(): LoaderController {
     if (!active || finishing) return;
     finishing = true;
     target = 100;
-    currentMsg = 'Pronto';
+    currentMsg = t('loadReady');
+    paint();
   }
 
   function tick(_dt: number): void {
