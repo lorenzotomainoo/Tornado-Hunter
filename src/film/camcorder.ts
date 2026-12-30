@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { audio, playShutterSound } from '../audio/audio';
 import { t } from '../core/i18n';
 import { bound, settings } from '../core/settings';
+import type { CaptureReport } from '../net/types';
 import type { createTornado } from '../tornado/tornado';
 import type { Weather } from '../weather/state';
 import { createGallery } from './gallery';
@@ -29,6 +30,7 @@ export function createCamcorder(
   tornado: ReturnType<typeof createTornado>,
   onNotify?: (message: string, durationMs?: number) => void,
   onGalleryToggle?: (open: boolean, fromEscape?: boolean) => void,
+  onCaptureScore?: (report: CaptureReport) => void,
 ) {
   const gallery = createGallery(onGalleryToggle);
   const finder = createViewfinder();
@@ -50,6 +52,14 @@ export function createCamcorder(
   let score = 0;
   let pendingPhoto = false;
   let lastPhotoScore = 0;
+  let lastPhotoDist = 0;
+  let lastPhotoEf = 0;
+  let lastPhotoFraming = 0;
+  let lastPhotoLabel = '';
+  let minVideoDist = Infinity;
+  let maxVideoEf = 0;
+  let bestVideoFraming = 0;
+  let bestVideoLabel = '';
   let lastAppliedZoom = -1;
   let targetFov = 60;
 
@@ -188,6 +198,10 @@ export function createCamcorder(
     seconds = 0;
     score = 0;
     seenContact = false;
+    minVideoDist = Infinity;
+    maxVideoEf = 0;
+    bestVideoFraming = 0;
+    bestVideoLabel = '';
     rec.ondataavailable = (e) => {
       if (e.data.size > 0) chunks.push(e.data);
     };
@@ -204,6 +218,17 @@ export function createCamcorder(
       const savedSeconds = Math.max(1, Math.round(seconds));
       const savedScore = Math.round(score);
       const savedLabel = tornado.label;
+      if (savedScore > 0) {
+        onCaptureScore?.({
+          kind: 'video',
+          rawScore: savedScore,
+          distance: Number.isFinite(minVideoDist) ? minVideoDist : 0,
+          ef: maxVideoEf,
+          framing: bestVideoFraming,
+          durationSec: Math.round(seconds),
+          tornadoLabel: bestVideoLabel || savedLabel,
+        });
+      }
       const outMime = type?.startsWith('video/mp4') ? 'video/mp4' : 'video/webm';
       void gallery
         .save({
@@ -352,6 +377,11 @@ export function createCamcorder(
     if (!info) return;
     const quality = computeFrameQuality(camera);
     if (quality <= 0) return;
+    const dist = Math.max(0, Math.hypot(info.x - camera.position.x, info.z - camera.position.z) - info.radius);
+    if (dist < minVideoDist) minVideoDist = dist;
+    if (info.ef > maxVideoEf) maxVideoEf = info.ef;
+    if (quality > bestVideoFraming) bestVideoFraming = quality;
+    bestVideoLabel = tornado.label;
     score += 60 * quality * (1 + info.ef * 0.4) * (info.twins ? 1.5 : 1) * dt;
     if (weather.env.flash.value > 0.5) score += 300 * quality * dt;
     if (info.contact && !seenContact) {
@@ -437,7 +467,19 @@ export function createCamcorder(
     } else if (pendingPhoto) {
       const info = tornado.info;
       const q = computeFrameQuality(camera);
-      lastPhotoScore = info ? Math.round(q * 280 * (1 + info.ef * 0.45) * (info.twins ? 1.4 : 1)) : 0;
+      if (info && q > 0) {
+        lastPhotoScore = Math.round(q * 280 * (1 + info.ef * 0.45) * (info.twins ? 1.4 : 1));
+        lastPhotoDist = Math.max(0, Math.hypot(info.x - camera.position.x, info.z - camera.position.z) - info.radius);
+        lastPhotoEf = info.ef;
+        lastPhotoFraming = q;
+        lastPhotoLabel = tornado.label;
+      } else {
+        lastPhotoScore = 0;
+        lastPhotoDist = 0;
+        lastPhotoEf = 0;
+        lastPhotoFraming = 0;
+        lastPhotoLabel = tornado.label;
+      }
     }
 
     euler.setFromQuaternion(camera.quaternion, 'YXZ');
@@ -485,7 +527,18 @@ export function createCamcorder(
       const ch = renderer.domElement.height;
       if (cw > 0 && ch > 0) {
         const savedScore = lastPhotoScore;
-        const savedLabel = tornado.label;
+        const savedLabel = lastPhotoLabel || tornado.label;
+        if (savedScore > 0) {
+          onCaptureScore?.({
+            kind: 'photo',
+            rawScore: Math.round(savedScore),
+            distance: lastPhotoDist,
+            ef: lastPhotoEf,
+            framing: lastPhotoFraming,
+            durationSec: 0,
+            tornadoLabel: savedLabel,
+          });
+        }
         const stars = countStars(savedScore, PHOTO_STARS);
         const snap = document.createElement('canvas');
         snap.width = cw;

@@ -19,9 +19,13 @@ import {
   type ImpactMaterial,
 } from './audio/audio';
 import { createHud, type TornadoAlertData } from './ui/hud';
+import { createLeaderboard } from './ui/leaderboard';
 import { createLoader } from './ui/loader';
 import { createMenu } from './ui/menu';
 import { createTouchControls } from './ui/touch';
+import { createRemoteVehicles } from './net/remoteVehicles';
+import { createMultiplayerRoom } from './net/room';
+import { VEHICLE_SYNC_HZ } from './net/types';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { getAssetLoadProgress, setAssetAnisotropy, setAssetTextureBudget } from './graphics/AssetManager';
@@ -50,7 +54,10 @@ import { TractorSystem } from './world/TractorSystem';
 import { fieldAt } from './world/fields';
 import { createWorld } from './world/world';
 
-const seed = Number(new URLSearchParams(location.search).get('seed') ?? 1987) | 0;
+const urlParams = new URLSearchParams(location.search);
+const seed = Number(urlParams.get('seed') ?? 1987) | 0;
+const joinCodeParam = urlParams.get('join');
+const joinNameParam = urlParams.get('name');
 
 const renderer = new THREE.WebGLRenderer({
   antialias: false, // PostProcessingPipeline handles SMAA cleanly without wasting 149MB MSAA backbuffer
@@ -118,7 +125,7 @@ async function start(): Promise<void> {
 
   // Phase 2: Spawn terrain & wheat Web Workers IMMEDIATELY so multi-core chunk building runs in parallel with main-thread setup!
   const roads = createRoads(seed);
-  const fixedSpawn = new URLSearchParams(location.search).has('fixedspawn');
+  const fixedSpawn = urlParams.has('fixedspawn');
   const spawnPose = fixedSpawn
     ? (() => {
         const yaw = Math.atan2(roads.line(0, 0, 2) - roads.line(0, 0, -2), 4);
@@ -158,6 +165,9 @@ async function start(): Promise<void> {
   const lightning = new LightningSystem(scene);
   const particles = new ParticleSystem(scene, weather);
   const truck = createTruck(scene);
+  const mp = createMultiplayerRoom();
+  const remoteVehicles = createRemoteVehicles(scene, weather);
+  const leaderboard = createLeaderboard();
   const props = new EnvironmentProps(scene, seed, roads, weather, wind);
   const traffic = new TrafficSystem(scene, roads, seed);
   const tractors = new TractorSystem(scene, seed, roads, weather);
@@ -185,15 +195,26 @@ async function start(): Promise<void> {
   let menuRef: { readonly visible: boolean } | null = null;
   let touchEnabled = () => false;
   renderer.domElement.tabIndex = -1;
-  const film = createCamcorder(renderer, weather, tornado, say, (open, fromEscape) => {
-    suppressPointerLockPauseUntil = performance.now() + 600;
-    if (!open && !menuRef?.visible) {
-      renderer.domElement.focus({ preventScroll: true });
-      if (!fromEscape && !touchEnabled() && typeof renderer.domElement.requestPointerLock === 'function') {
-        Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => {});
+  const film = createCamcorder(
+    renderer,
+    weather,
+    tornado,
+    say,
+    (open, fromEscape) => {
+      suppressPointerLockPauseUntil = performance.now() + 600;
+      if (!open && !menuRef?.visible) {
+        renderer.domElement.focus({ preventScroll: true });
+        if (!fromEscape && !touchEnabled() && typeof renderer.domElement.requestPointerLock === 'function') {
+          Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => {});
+        }
       }
-    }
-  });
+    },
+    (report) => {
+      if (mp.isMultiplayer && mp.isPlaying) {
+        mp.reportCapture(report);
+      }
+    },
+  );
   const glass = createGlass(weather);
 
   // Wire GraphicsQualityManager to EVERY graphical subsystem (deferred on switches so UI responds instantaneously!)
@@ -273,8 +294,9 @@ async function start(): Promise<void> {
   const rig = createRig(camera, renderer.domElement);
   physics.place(spawnPose.x - world.origin.x, spawnPose.z - world.origin.z, spawnPose.yaw);
 
-  if (new URLSearchParams(location.search).has('debug')) {
+  if (urlParams.has('debug')) {
     (window as unknown as Record<string, unknown>).__steppaDebug = {
+      net: mp,
       getPos: () => ({
         wx: world.origin.x + physics.position.x,
         wy: physics.position.y,
@@ -283,6 +305,7 @@ async function start(): Promise<void> {
         activeColliders: physics.activePropColliderCount,
         totalColliders: props.colliders.length,
         trafficCount: traffic.activeCount,
+        remoteVehicleCount: remoteVehicles.activeCount,
         tractorCount: tractors.getColliders().length >> 1,
         loaderActive: loader.active,
         stormAudioLoaded: !!sound?.stormLoaded,
@@ -319,9 +342,13 @@ async function start(): Promise<void> {
   }
 
   const twister = () => {
+    if (mp.isMultiplayer && !mp.isHost) return;
     const f = camera.getWorldDirection(fwdTmp);
     weather.supercell();
     say(translateTornadoLabel(tornado.spawn(world.origin.x + camera.position.x, world.origin.z + camera.position.z, Math.atan2(f.x, f.z), true)));
+    if (mp.isMultiplayer && mp.isHost) {
+      mp.broadcastWorldState(weather.getSyncState(), tornado.getSyncState());
+    }
   };
 
   // Randomize initial tornado creation delay once storm clouds roll in
@@ -381,27 +408,123 @@ async function start(): Promise<void> {
 
   // Keep menu hidden behind the loading screen until the world & assets finish loading
   touchEnabled = () => touch.enabled;
+  const activateGameplay = (fromEscape = false) => {
+    sound ??= createSound();
+    resumeAudio();
+    if (fromEscape) {
+      // Never call requestPointerLock() inside an Escape keydown (Chrome aborts lock on Esc & bounces back to pause!)
+      suppressPointerLockPauseUntil = performance.now() + 600;
+      return;
+    }
+    if (!touch.enabled && typeof renderer.domElement.requestPointerLock === 'function') {
+      Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => {});
+    }
+  };
+
+  let seedReloadScheduled = false;
+  const ensureMatchingSeed = (hostSeed: number) => {
+    if (seedReloadScheduled || !mp.isMultiplayer || mp.isHost) return;
+    const targetSeed = hostSeed | 0;
+    if (targetSeed === seed) return;
+    const roomCode = mp.snapshot.code;
+    const playerName = mp.selfPlayer?.name || joinNameParam || '';
+    if (!roomCode || !playerName) return;
+    seedReloadScheduled = true;
+    const nextParams = new URLSearchParams(location.search);
+    nextParams.set('seed', String(targetSeed));
+    nextParams.set('join', roomCode);
+    nextParams.set('name', playerName);
+    mp.leaveRoom();
+    location.search = `?${nextParams.toString()}`;
+  };
+
+  const cleanupMultiplayerSession = () => {
+    remoteVehicles.clear();
+    truck.setPaintColor(null);
+    weather.setRemoteControlled(false);
+    tornado.setRemoteControlled(false);
+    leaderboard.sync(false, [], '', '');
+  };
+
   const menu = createMenu(
-    (fromEscape = false) => {
-      sound ??= createSound();
-      resumeAudio();
-      if (fromEscape) {
-        // Never call requestPointerLock() inside an Escape keydown (Chrome aborts lock on Esc & bounces back to pause!)
-        suppressPointerLockPauseUntil = performance.now() + 600;
-        return;
-      }
-      if (!touch.enabled && typeof renderer.domElement.requestPointerLock === 'function') {
-        Promise.resolve(renderer.domElement.requestPointerLock()).catch(() => {});
-      }
-    },
-    () => film.gallery.toggle(),
-    (q, auto) => {
-      qualityManager.setAuto(auto);
-      qualityManager.setLevel(q, !auto);
+    {
+      onPlaySolo: (fromEscape = false) => {
+        if (mp.isMultiplayer) {
+          mp.leaveRoom();
+          cleanupMultiplayerSession();
+          menu.setMultiplayerStarted(false);
+        }
+        activateGameplay(fromEscape);
+      },
+      onResume: (fromEscape = false) => {
+        activateGameplay(fromEscape);
+      },
+      onGallery: () => film.gallery.toggle(),
+      onQuality: (q, auto) => {
+        qualityManager.setAuto(auto);
+        qualityManager.setLevel(q, !auto);
+      },
+      multiplayer: mp,
+      worldSeed: seed,
+      onLeaveMultiplayer: () => {
+        mp.leaveRoom();
+        cleanupMultiplayerSession();
+        menu.setMultiplayerStarted(false);
+      },
     },
     true,
   );
   menuRef = menu;
+
+  mp.subscribe((snap) => {
+    remoteVehicles.syncPlayers(snap.players, snap.selfId);
+    const selfP = mp.selfPlayer;
+    truck.setPaintColor(snap.active && selfP ? selfP.colorHex : null);
+    const isClient = snap.active && snap.role === 'client';
+    weather.setRemoteControlled(isClient);
+    tornado.setRemoteControlled(isClient);
+    if (isClient && snap.seed) {
+      ensureMatchingSeed(snap.seed);
+    }
+    if (!snap.active) {
+      remoteVehicles.clear();
+      leaderboard.sync(false, [], '', '');
+      menu.setMultiplayerStarted(false);
+    }
+  });
+
+  mp.onRemoteVehicles((snapshots) => {
+    remoteVehicles.pushSnapshots(snapshots);
+  });
+
+  mp.onWorldSync((pkt) => {
+    ensureMatchingSeed(pkt.seed);
+    if (mp.isMultiplayer && !mp.isHost) {
+      weather.applyRemoteState(pkt.weather);
+      tornado.applyRemoteState(pkt.tornado);
+    }
+  });
+
+  mp.onMatchStart((hostSeed) => {
+    ensureMatchingSeed(hostSeed);
+    if (seedReloadScheduled) return;
+    menu.setMultiplayerStarted(true);
+    menu.close();
+    activateGameplay(false);
+    if (mp.isHost) {
+      mp.broadcastWorldState(weather.getSyncState(), tornado.getSyncState());
+    }
+  });
+
+  mp.onScoreAward((notice) => {
+    say(`${notice.playerName} +${notice.delta} pt`, 2400);
+  });
+
+  mp.onDisconnect((code, detail) => {
+    cleanupMultiplayerSession();
+    menu.setMultiplayerStarted(false);
+    menu.openMultiplayerError(code, detail);
+  });
 
   // Clicking the canvas re-locks Pointer Lock cleanly whenever no UI modal is open (even while viewfinder film.up is open!)
   renderer.domElement.addEventListener('click', () => {
@@ -535,22 +658,34 @@ async function start(): Promise<void> {
     }
 
     // Dev/weather shortcuts only fire if not overridden by a custom bound action
+    // Clients in multiplayer cannot override host-authoritative weather or tornadoes
     if (!handled && !e.repeat) {
-      if (code === 'KeyG') twister();
-      else if (code === 'KeyJ') tornado.advance();
-      else if (code === 'KeyQ') {
+      const canControlWorld = !mp.isMultiplayer || mp.isHost;
+      if (code === 'KeyG' && canControlWorld) twister();
+      else if (code === 'KeyJ' && canControlWorld) {
+        tornado.advance();
+        if (mp.isMultiplayer && mp.isHost) {
+          mp.broadcastWorldState(weather.getSyncState(), tornado.getSyncState());
+        }
+      } else if (code === 'KeyQ') {
         const prof = qualityManager.cycle();
         settings.quality = prof.level;
         settings.autoQuality = false;
         saveSettings();
         say(`${t('qualityToast')}: ${translateQuality(prof.name)}`);
-      } else if (code === 'KeyN') {
+      } else if (code === 'KeyN' && canControlWorld) {
         weather.next();
         say(translateWeather(weather.name));
-      } else if (code === 'KeyT') {
+        if (mp.isMultiplayer && mp.isHost) {
+          mp.broadcastWorldState(weather.getSyncState(), tornado.getSyncState());
+        }
+      } else if (code === 'KeyT' && canControlWorld) {
         weather.nextHour();
         weather.update(0);
         say(translateHour(weather.hourName));
+        if (mp.isMultiplayer && mp.isHost) {
+          mp.broadcastWorldState(weather.getSyncState(), tornado.getSyncState());
+        }
       }
     }
     keys.add(code);
@@ -606,6 +741,25 @@ async function start(): Promise<void> {
   let curVx = 0;
   let curVy = 0;
   let curVz = 0;
+  const VEHICLE_SYNC_INTERVAL = 1 / VEHICLE_SYNC_HZ;
+  const WORLD_SYNC_INTERVAL = 0.5;
+  let vehicleSyncAccum = 0;
+  let worldSyncAccum = 0;
+  const localVehicleBuf = {
+    wx: 0,
+    wy: 0,
+    wz: 0,
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    qw: 1,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    steer: 0,
+    lights: false,
+    braking: false,
+  };
   const onSignImpact = (intensity: number) => {
     playImpact(intensity, 'sign');
     // Subtle 4% momentum bleed when shearing a thin steel sign post (realistic feel, never stops the truck!)
@@ -656,7 +810,9 @@ async function start(): Promise<void> {
     rig.suspend(uiSuspended || film.up);
 
     const uiBlocksInput = uiSuspended || film.holdsTruck;
-    const dt = menu.visible && sound ? 0 : real; // paused while title stays alive
+    const isMpPlaying = mp.isMultiplayer && mp.isPlaying;
+    // In multiplayer, opening the pause menu NEVER stops simulation, weather, tornado, or networking
+    const dt = isMpPlaying ? real : menu.visible && sound ? 0 : real; // paused in solo while title stays alive
     const keyW = bound('KeyW');
     inputBuf.throttle = uiBlocksInput
       ? 0
@@ -696,7 +852,15 @@ async function start(): Promise<void> {
     wind.update(dt, weather.storm, weather.rain, weather.hail);
 
     // Autonomous random tornado spawning once approaching clouds develop into a storm/supercell
-    if (!loader.active && !menu.visible && !tornado.active && weather.storm > 0.32 && (calm -= dt) < 0) {
+    // In multiplayer, only the host spawns tornadoes and broadcasts world state to all peers
+    if (
+      (!mp.isMultiplayer || mp.isHost) &&
+      !loader.active &&
+      (!menu.visible || isMpPlaying) &&
+      !tornado.active &&
+      weather.storm > 0.32 &&
+      (calm -= dt) < 0
+    ) {
       if (warning <= 0) {
         bearing = Math.random() * Math.PI * 2;
         warning = 12 + Math.random() * 14;
@@ -707,10 +871,22 @@ async function start(): Promise<void> {
         say(translateTornadoLabel(tornado.spawn(wx, wz, -bearing)));
         warning = 0;
         calm = 35 + Math.random() * 55;
+        if (mp.isMultiplayer && mp.isHost) {
+          mp.broadcastWorldState(weather.getSyncState(), tornado.getSyncState());
+        }
       }
     }
 
     tornado.update(dt, world.origin, wx, wz);
+
+    // Host broadcasts authoritative weather & tornado state at 2 Hz
+    if (mp.isMultiplayer && mp.isHost && (isMpPlaying || mp.snapshot.status === 'lobby')) {
+      worldSyncAccum += real;
+      if (worldSyncAccum >= WORLD_SYNC_INTERVAL) {
+        worldSyncAccum = 0;
+        mp.broadcastWorldState(weather.getSyncState(), tornado.getSyncState());
+      }
+    }
 
     // Compute tornado proximity for atmospheric gloom, visibility reduction & camera rumble
     let tornadoProx = 0;
@@ -965,6 +1141,38 @@ async function start(): Promise<void> {
 
     // Feed truck headlight cone to wheat, sunflowers & rain shaders
     const hl = truck.telemetry;
+
+    // 18 Hz local vehicle sync + smooth remote player interpolation & live leaderboard
+    if (isMpPlaying) {
+      vehicleSyncAccum += real;
+      if (vehicleSyncAccum >= VEHICLE_SYNC_INTERVAL) {
+        vehicleSyncAccum = Math.min(vehicleSyncAccum - VEHICLE_SYNC_INTERVAL, VEHICLE_SYNC_INTERVAL);
+        localVehicleBuf.wx = wx;
+        localVehicleBuf.wy = physics.position.y;
+        localVehicleBuf.wz = wz;
+        localVehicleBuf.qx = physics.rotation.x;
+        localVehicleBuf.qy = physics.rotation.y;
+        localVehicleBuf.qz = physics.rotation.z;
+        localVehicleBuf.qw = physics.rotation.w;
+        localVehicleBuf.vx = curVx;
+        localVehicleBuf.vy = curVy;
+        localVehicleBuf.vz = curVz;
+        localVehicleBuf.steer = physics.state.steer;
+        localVehicleBuf.lights = hl.headlightPower > 0.2;
+        localVehicleBuf.braking = hl.braking;
+        mp.sendLocalVehicle(localVehicleBuf);
+      }
+    }
+    if (mp.isMultiplayer) {
+      remoteVehicles.update(real, camera, world.origin);
+      leaderboard.sync(
+        !loader.active && !menu.visible && !film.gallery.open && isMpPlaying,
+        mp.snapshot.players,
+        mp.snapshot.selfId,
+        mp.snapshot.code,
+      );
+    }
+
     wheat.setHeadlights(hl.headlightPos, hl.headlightDir, hl.headlightPower);
     rainSystem.setHeadlights(hl.headlightPos, hl.headlightDir, hl.headlightPower);
     wheat.update(camera, world.origin, props.structureBounds);
@@ -1053,7 +1261,7 @@ async function start(): Promise<void> {
       const spd = physics.state.speed;
       const rawTh = inputBuf.throttle;
       const isBraking = physics.state.grounded && rawTh * spd < -1.0;
-      soundSceneBuf.paused = menu.visible;
+      soundSceneBuf.paused = !isMpPlaying && menu.visible;
       soundSceneBuf.speed = spd;
       soundSceneBuf.throttle = isBraking ? 0 : Math.min(1, Math.abs(rawTh));
       soundSceneBuf.grounded = physics.state.grounded;
@@ -1123,6 +1331,18 @@ async function start(): Promise<void> {
       if (!loader.active && !menuRevealed) {
         menuRevealed = true;
         menu.open();
+        if (joinCodeParam && joinNameParam) {
+          const cleanParams = new URLSearchParams(location.search);
+          cleanParams.delete('join');
+          cleanParams.delete('name');
+          const qs = cleanParams.toString();
+          history.replaceState(
+            null,
+            '',
+            qs ? `${location.pathname}?${qs}${location.hash}` : `${location.pathname}${location.hash}`,
+          );
+          void mp.joinRoom(joinCodeParam, joinNameParam);
+        }
         void preloadStormAudio();
         props.startBackgroundModels();
         window.setTimeout(() => traffic.startBackgroundModels(), 250);

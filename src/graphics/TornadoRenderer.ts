@@ -4,6 +4,7 @@ import { noise3D } from './CloudRenderer';
 import type { QualityProfile } from './GraphicsQualityManager';
 import type { WindSystem } from './WindSystem';
 import { createTrail } from '../vegetation/trail';
+import type { TornadoSyncState } from '../net/types';
 
 const H = 640; // taller funnel connecting deeply into lowered supercell wall cloud
 const TRACK = 4; // metres per texel of the tornado scour damage track
@@ -622,6 +623,7 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
   const lastStampZ = [Number.NaN, Number.NaN];
   const infoBuf = { x: 0, z: 0, radius: 0, ef: 0, strength: 0, twins: false, contact: false, kindName: '', peakWind: 0 };
   let kind = -1, ef = 0, radius = 0, flareMul = 1, bendMul = 1, age = 0, duration = 1, heading = 0, speed = 10, seek = 0, strength = 0;
+  let remoteControlled = false;
   let baseSteps = 44;
   let baseDebrisCount = 1800;
   let basePuffCount = 130;
@@ -739,7 +741,14 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
   }
 
   function update(dt: number, origin: { x: number; z: number }, truckX: number, truckZ: number): void {
-    if (kind >= 0 && (age += dt) > duration) kind = -1;
+    if (kind >= 0) {
+      age += dt;
+      if (!remoteControlled && age > duration) {
+        kind = -1;
+      } else if (remoteControlled && age > duration) {
+        age = duration;
+      }
+    }
 
     // Fast idle path: ZERO draw calls, ZERO GPU work, near-zero CPU when no tornado is active!
     if (kind < 0) {
@@ -769,11 +778,13 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
     strength = ramp(t, 0.12, 0.35) * (1 - ramp(t, 0.82, 1));
 
     if (dt > 0) {
-      heading += (Math.random() - 0.5) * dt * 0.8;
-      if ((seek -= dt) < -25) seek = Math.random() < 0.4 ? 12 : 0;
-      if (seek > 0) {
-        const to = Math.atan2(truckX - pos.x, truckZ - pos.y);
-        heading += Math.atan2(Math.sin(to - heading), Math.cos(to - heading)) * dt * 0.4;
+      if (!remoteControlled) {
+        heading += (Math.random() - 0.5) * dt * 0.8;
+        if ((seek -= dt) < -25) seek = Math.random() < 0.4 ? 12 : 0;
+        if (seek > 0) {
+          const to = Math.atan2(truckX - pos.x, truckZ - pos.y);
+          heading += Math.atan2(Math.sin(to - heading), Math.cos(to - heading)) * dt * 0.4;
+        }
       }
       const pace = speed * Math.max(0, 1 + 0.9 * Math.sin(age * 0.11) + 0.4 * Math.sin(age * 0.37));
       pos.x += Math.sin(heading) * pace * dt;
@@ -868,12 +879,87 @@ export function createTornado(scene: THREE.Scene, env: Record<string, THREE.IUni
     shared.twister.value.set(local.x, local.y, radius * shrink + 10, strength);
   }
 
+  function setRemoteControlled(remote: boolean): void {
+    remoteControlled = remote;
+  }
+
+  function getSyncState(): TornadoSyncState {
+    return {
+      kind,
+      ef,
+      x: pos.x,
+      z: pos.y,
+      radius,
+      flareMul,
+      bendMul,
+      age,
+      duration,
+      heading,
+      speed,
+      seek,
+    };
+  }
+
+  function applyRemoteState(s: TornadoSyncState): void {
+    if (!Number.isFinite(s.kind) || s.kind < 0 || s.kind >= KINDS.length) {
+      kind = -1;
+      return;
+    }
+
+    const nextKind = Math.round(s.kind);
+    const nextEf = Number.isFinite(s.ef) ? Math.max(0, Math.min(5, Math.round(s.ef))) : 0;
+    const nextRadius = Number.isFinite(s.radius) ? Math.max(4, s.radius) : 20;
+    const nextFlareMul = Number.isFinite(s.flareMul) ? s.flareMul : 1;
+    const nextBendMul = Number.isFinite(s.bendMul) ? s.bendMul : 1;
+    const nextDuration = Number.isFinite(s.duration) ? Math.max(1, s.duration) : 120;
+    const nextAge = Number.isFinite(s.age) ? Math.max(0, Math.min(nextDuration, s.age)) : 0;
+    const nextHeading = Number.isFinite(s.heading) ? s.heading : 0;
+    const nextSpeed = Number.isFinite(s.speed) ? Math.max(0, s.speed) : 10;
+    const nextSeek = Number.isFinite(s.seek) ? s.seek : 0;
+    const nextX = Number.isFinite(s.x) ? s.x : pos.x;
+    const nextZ = Number.isFinite(s.z) ? s.z : pos.y;
+
+    const needsSnap =
+      kind !== nextKind ||
+      !Number.isFinite(pos.x) ||
+      !Number.isFinite(pos.y) ||
+      Math.hypot(nextX - pos.x, nextZ - pos.y) > 90;
+
+    if (needsSnap) {
+      lastStampX[0] = lastStampX[1] = Number.NaN;
+      lastStampZ[0] = lastStampZ[1] = Number.NaN;
+      for (let i = 0; i < vortices.length; i++) {
+        const v = vortices[i]!;
+        v.funnel.visible = v.debris.visible = v.dustPuffs.visible = false;
+        windSystem?.setVortex(i as 0 | 1, false, 0, 0, 20, 0, 0);
+      }
+      pos.set(nextX, nextZ);
+    } else {
+      pos.x += (nextX - pos.x) * 0.35;
+      pos.y += (nextZ - pos.y) * 0.35;
+    }
+
+    kind = nextKind;
+    ef = nextEf;
+    radius = nextRadius;
+    flareMul = nextFlareMul;
+    bendMul = nextBendMul;
+    age = nextAge;
+    duration = nextDuration;
+    heading = nextHeading;
+    speed = nextSpeed;
+    seek = nextSeek;
+  }
+
   return {
     spawn,
     update,
     wind,
     sampleVortex,
     applyQuality,
+    setRemoteControlled,
+    getSyncState,
+    applyRemoteState,
     shared,
     local,
     advance: () => (age += duration * 0.12),

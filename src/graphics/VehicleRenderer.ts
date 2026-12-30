@@ -1404,6 +1404,17 @@ export function createTruck(scene: THREE.Scene) {
   const tmpForward = new THREE.Vector3();
   const tmpColor = new THREE.Color();
 
+  let currentPaintHex: number | null = null;
+  function setPaintColor(hex: number | null): void {
+    if (hex === currentPaintHex) return;
+    currentPaintHex = hex;
+    if (hex === null) {
+      matteBlackPaint.color.setHex(0x111316);
+    } else {
+      matteBlackPaint.color.setHex(hex);
+    }
+  }
+
   function toggleHeadlights(): boolean {
     manualLights = manualLights === null ? true : !manualLights;
     return manualLights;
@@ -1607,6 +1618,7 @@ export function createTruck(scene: THREE.Scene) {
     update,
     applyQuality,
     toggleHeadlights,
+    setPaintColor,
     telemetry,
     setBraking: (b: boolean) => setBraking(b, telemetry.headlightPower > 0.5),
     setReversing,

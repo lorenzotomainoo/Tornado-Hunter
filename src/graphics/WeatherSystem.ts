@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { WeatherSyncState } from '../net/types';
 
 export const SKY = new THREE.Color(0x9ba3a6);
 
@@ -75,6 +76,7 @@ export function createWeather() {
   let hour = 0;
   let age = 0;
   let stateDuration = 22 + Math.random() * 18;
+  let remoteControlled = false;
   let tornadoProximity = 0; // 0..1 reduces visibility & increases storm darkness near vortex
   let exposure = 1.08;
 
@@ -123,7 +125,10 @@ export function createWeather() {
     lastHour = hour;
     lastProx = tornadoProximity;
 
-    if (safeDt > 0 && (age += safeDt) > stateDuration) next();
+    if (safeDt > 0) {
+      age += safeDt;
+      if (!remoteControlled && age > stateDuration) next();
+    }
     const k = safeDt > 0 ? 1 - Math.exp(-safeDt / 6.5) : snapWeather ? 1 : 0;
     if (k > 0) {
       const target = STATES[index]!.v;
@@ -225,11 +230,52 @@ export function createWeather() {
       .addScalar(env.flash.value * 1.35);
   }
 
+  function setRemoteControlled(remote: boolean): void {
+    remoteControlled = remote;
+  }
+
+  function getSyncState(): WeatherSyncState {
+    return {
+      index,
+      now: [...now],
+      hour,
+      age,
+      duration: stateDuration,
+    };
+  }
+
+  function applyRemoteState(s: WeatherSyncState): void {
+    if (Number.isFinite(s.index)) {
+      index = Math.max(0, Math.min(STATES.length - 1, Math.round(s.index)));
+    }
+    if (Number.isFinite(s.hour)) {
+      hour = Math.max(0, Math.min(HOURS.length - 1, Math.round(s.hour)));
+    }
+    if (Number.isFinite(s.age) && s.age >= 0) {
+      age = s.age;
+    }
+    if (Number.isFinite(s.duration) && s.duration > 1) {
+      stateDuration = s.duration;
+    }
+    if (Array.isArray(s.now)) {
+      const blend = initialized ? 0.35 : 1;
+      for (let i = 0; i < 7; i++) {
+        const targetVal = s.now[i];
+        if (typeof targetVal === 'number' && Number.isFinite(targetVal)) {
+          now[i]! += (targetVal - now[i]!) * blend;
+        }
+      }
+    }
+  }
+
   return {
     env,
     update,
     next,
     setTornadoProximity,
+    setRemoteControlled,
+    getSyncState,
+    applyRemoteState,
     storm4: () => {
       index = 6; // Temporale
       age = 0;
