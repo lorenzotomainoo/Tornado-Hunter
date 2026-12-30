@@ -9,22 +9,10 @@ declare global {
 const DEFAULT_STUN_SERVERS: readonly RTCIceServer[] = [
   { urls: 'stun:stun.relay.metered.ca:80' },
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
-const DEFAULT_TURN_SERVERS: readonly RTCIceServer[] = [
-  {
-    urls: [
-      'turn:global.relay.metered.ca:80',
-      'turn:global.relay.metered.ca:80?transport=tcp',
-      'turn:global.relay.metered.ca:443',
-      'turns:global.relay.metered.ca:443?transport=tcp',
-    ],
-    username: '852ca42ff1a94f592fe69e1f',
-    credential: '9mGP9f6q5Dk5JCOW',
-  },
-];
+// Matches Metered's official RTCIceServer snippet (UDP + TCP:80 + TLS:443, <=5 total ICE servers for Firefox)
+const DEFAULT_TURN_SERVERS: readonly RTCIceServer[] = [];
 
 const ICE_STORAGE_KEY = 'doppler_ice_servers';
 
@@ -54,6 +42,9 @@ function normalizeIceServer(entry: RTCIceServer): RTCIceServer {
   return out;
 }
 
+const PLACEHOLDER_TURN_USERNAMES = new Set(['e83a1b9c4d7f2a10bc89d412', 'your_username', 'username']);
+const PLACEHOLDER_TURN_CREDENTIALS = new Set(['kL9pQ2xM8vN4zR7w', 'your_password', 'your_credential', 'password']);
+
 function readEnvTurnServer(): RTCIceServer | null {
   const env = (import.meta.env ?? {}) as Record<string, string | undefined>;
   const rawUrls = (env.VITE_TURN_URL ?? '').trim();
@@ -64,11 +55,20 @@ function readEnvTurnServer(): RTCIceServer | null {
     .filter(Boolean);
   if (urls.length === 0) return null;
 
+  const username = (env.VITE_TURN_USERNAME ?? '').trim();
+  const credential = (env.VITE_TURN_CREDENTIAL ?? '').trim();
+
+  // Guard against example placeholder credentials accidentally left in .env.local or GitHub Secrets
+  if (
+    (username && PLACEHOLDER_TURN_USERNAMES.has(username)) ||
+    (credential && PLACEHOLDER_TURN_CREDENTIALS.has(credential))
+  ) {
+    return null;
+  }
+
   const server: RTCIceServer = {
     urls: urls.length === 1 ? urls[0]! : urls,
   };
-  const username = (env.VITE_TURN_USERNAME ?? '').trim();
-  const credential = (env.VITE_TURN_CREDENTIAL ?? '').trim();
   if (username) server.username = username;
   if (credential) server.credential = credential;
   return server;
@@ -143,7 +143,7 @@ function parseBoolParam(val: string | null | undefined): boolean | undefined {
   return undefined;
 }
 
-export function getPeerOptions(): PeerOptions {
+export function getPeerOptions(stunOnly = false): PeerOptions {
   const env = (import.meta.env ?? {}) as Record<string, string | undefined>;
   const params =
     typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams();
@@ -153,11 +153,13 @@ export function getPeerOptions(): PeerOptions {
   const path = (params.get('peerPath') ?? env.VITE_PEER_PATH ?? '').trim();
   const secure = parseBoolParam(params.get('peerSecure') ?? env.VITE_PEER_SECURE);
 
+  // Note: Omit `iceCandidatePoolSize` (Firefox WebRTC has a known ICE failure bug with non-zero pool + TURN).
   const options: PeerOptions = {
     debug: 0,
     config: {
-      iceServers: getIceServers(),
-      iceCandidatePoolSize: 4,
+      iceServers: stunOnly
+        ? DEFAULT_STUN_SERVERS.map((s) => ({ ...s }))
+        : getIceServers(),
     },
   };
 

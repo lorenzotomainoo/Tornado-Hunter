@@ -1,4 +1,5 @@
-import Peer, { type DataConnection } from 'peerjs';
+// Traffic goes through a WebSocket relay (relay.ts): direct WebRTC failed on ICE/TURN
+import { RelayPeer as Peer, type RelayConn as DataConnection } from './relay';
 import { getPeerOptions } from './ice';
 import {
   MAX_PLAYER_NAME,
@@ -25,8 +26,8 @@ import {
 } from './types';
 
 const TOKEN_STORAGE_KEY = 'doppler_mp_token';
-const PEER_OPEN_TIMEOUT_MS = 10_000;
-const JOIN_HANDSHAKE_TIMEOUT_MS = 10_000;
+const PEER_OPEN_TIMEOUT_MS = 12_000;
+const JOIN_HANDSHAKE_TIMEOUT_MS = 15_000;
 const MAX_HOST_CODE_RETRIES = 5;
 const WORLD_SYNC_INTERVAL_MS = 500; // ~2 Hz
 const VEHICLE_SYNC_INTERVAL_MS = Math.max(40, Math.round(1000 / VEHICLE_SYNC_HZ));
@@ -110,12 +111,14 @@ function sanitizeName(raw: string): string {
 }
 
 function getClientToken(): string {
-  if (typeof localStorage !== 'undefined') {
+  // Use sessionStorage so multiple tabs in the SAME browser get distinct player tokens
+  // while still preserving the exact token across page reloads / seed-sync rejoins!
+  if (typeof sessionStorage !== 'undefined') {
     try {
-      const existing = localStorage.getItem(TOKEN_STORAGE_KEY);
+      const existing = sessionStorage.getItem(TOKEN_STORAGE_KEY);
       if (existing && existing.length >= 8) return existing;
       const fresh = generateRandomId('tok');
-      localStorage.setItem(TOKEN_STORAGE_KEY, fresh);
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, fresh);
       return fresh;
     } catch {
       // Fallback to per-session token if storage is blocked
@@ -324,11 +327,19 @@ export function createMultiplayerRoom(): MultiplayerController {
   }
 
   function safeSend(conn: DataConnection | null, payload: HostToClientPacket | ClientToHostPacket): void {
-    if (!conn || !conn.open) return;
-    try {
-      conn.send(payload);
-    } catch {
-      // Ignore send errors on closing channels
+    if (!conn) return;
+    const doSend = () => {
+      try {
+        conn.send(payload);
+      } catch {
+        // Ignore send errors on closing channels
+      }
+    };
+    if (conn.open) {
+      doSend();
+    } else {
+      // Firefox/PeerJS can deliver initial `data` 1 tick before `conn.open` flips true
+      conn.once('open', doSend);
     }
   }
 
@@ -906,9 +917,9 @@ export function createMultiplayerRoom(): MultiplayerController {
       errorDetail: '',
     });
 
-    try {
+    const attemptJoin = async (stunOnly: boolean): Promise<void> => {
       const clientPeer = await new Promise<Peer>((resolve, reject) => {
-        const p = new Peer(getPeerOptions());
+        const p = new Peer(getPeerOptions(stunOnly));
         let settled = false;
         const timer = window.setTimeout(() => {
           if (settled) return;
@@ -948,7 +959,9 @@ export function createMultiplayerRoom(): MultiplayerController {
       peer = clientPeer;
 
       const targetPeerId = `${PEER_ID_PREFIX}${cleanCode}`;
-      const conn = clientPeer.connect(targetPeerId, { reliable: true });
+      // Use native UTF-8 'json' serialization instead of PeerJS BinaryPack ('binary'),
+      // which has known DataChannel crash/close bugs in Firefox & Safari!
+      const conn = clientPeer.connect(targetPeerId, { reliable: true, serialization: 'json' });
       hostConn = conn;
 
       await new Promise<void>((resolve, reject) => {
@@ -1087,18 +1100,59 @@ export function createMultiplayerRoom(): MultiplayerController {
           }
         });
 
-        conn.on('close', () => handleHostLost('host_disconnected'));
-        conn.on('error', (err) => handleHostLost('host_disconnected', err?.message ?? ''));
+        conn.on('close', () => {
+          if (!welcomed) {
+            window.setTimeout(() => {
+              if (!settled && !welcomed) handleHostLost('peer_error', 'WebRTC channel closed during handshake');
+            }, 150);
+          } else {
+            handleHostLost('host_disconnected');
+          }
+        });
+        conn.on('error', (err) =>
+          handleHostLost(welcomed ? 'host_disconnected' : 'peer_error', err?.message ?? ''),
+        );
       });
-    } catch (err: unknown) {
+    };
+
+    try {
+      await attemptJoin(false);
+    } catch (firstErr: unknown) {
       if (gen !== sessionGeneration) return;
-      const mapped = mapPeerErrorToCode(err, 'join');
+      const firstMapped = mapPeerErrorToCode(firstErr, 'join');
+      // If TURN/ICE failed (not wrong_code/room_full/invalid_name), automatically retry once with STUN-only!
+      const canFallbackStun = firstMapped.code === 'peer_error' || firstMapped.code === 'timeout';
+      if (canFallbackStun) {
+        try {
+          if (hostConn) {
+            try { hostConn.close(); } catch { /* ignore */ }
+            hostConn = null;
+          }
+          if (peer) {
+            try { peer.destroy(); } catch { /* ignore */ }
+            peer = null;
+          }
+          await attemptJoin(true);
+          return;
+        } catch (secondErr: unknown) {
+          if (gen !== sessionGeneration) return;
+          const mapped = mapPeerErrorToCode(secondErr, 'join');
+          resetInternalState(false);
+          emitSnapshot({
+            ...makeIdleSnapshot(),
+            status: 'error',
+            errorCode: mapped.code,
+            errorDetail: mapped.detail,
+          });
+          return;
+        }
+      }
       resetInternalState(false);
       emitSnapshot({
         ...makeIdleSnapshot(),
         status: 'error',
-        errorCode: mapped.code,
-        errorDetail: mapped.detail,
+        errorCode: firstMapped.code,
+        errorDetail: firstMapped.detail,
       });
     }
   }
